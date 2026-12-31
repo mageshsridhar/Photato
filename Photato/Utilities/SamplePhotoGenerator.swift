@@ -99,7 +99,7 @@ enum SamplePhotoGenerator {
         ] as CFArray
         if let sunGrad = CGGradient(colorsSpace: sRGB, colors: sunColors, locations: [0, 0.3, 1.0]) {
             let sunCenter = CGPoint(x: w * 0.64, y: h * 0.49)
-            ctx.drawRadialGradient(sunGrad, startCenter: sunCenter, startRadius: 12, endCenter: sunCenter, endRadius: w * 0.38, options: [])
+            ctx.drawRadialGradient(sunGrad, startCenter: sunCenter, startRadius: 0, endCenter: sunCenter, endRadius: w * 0.38, options: [])
         }
 
         // Distant headland

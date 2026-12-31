@@ -11,17 +11,20 @@ struct ContentView: View {
             }
             .sheet(isPresented: $isShowingGallery) {
                 NavigationStack {
-                    ContentUnavailableView(
-                        "Gallery",
-                        systemImage: "square.grid.2x2",
-                        description: Text("\(store.items.count) saved photo(s). Full Gallery & IG 3:4 Grid coming in PR 7.")
-                    )
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { isShowingGallery = false }
+                    GalleryView(
+                        store: store,
+                        onSelectItem: { item in
+                            isShowingGallery = false
+                            Task { await store.openSavedItem(item) }
+                        },
+                        onDismiss: {
+                            isShowingGallery = false
                         }
-                    }
+                    )
                 }
+                #if os(macOS)
+                .frame(minWidth: 620, minHeight: 540)
+                #endif
             }
         }
     }

@@ -6,91 +6,265 @@ import UniformTypeIdentifiers
 struct GalleryView: View {
     @Bindable var store: PhotatoStore
     let heroNamespace: Namespace.ID
-    var onOpenNewPhoto: (Data) -> Void
-    var onOpenNewPhotoURL: (URL) -> Void
+    var onOpenSinglePhoto: (Data) -> Void
+    var onOpenPostBatch: ([Data], String) -> Void
     var onSelectItem: (FramedPhoto) -> Void
+    var onSelectPost: (PhotoPost) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
-    @State private var pickerItem: PhotosPickerItem?
+
+    @State private var pickerItems: [PhotosPickerItem] = []
     @State private var isShowingFileImporter = false
     @State private var emptyStackSettled = false
     @State private var isHoveringEmptyStack = false
+
+    // Post creation & naming state
+    @State private var pendingImportData: [Data] = []
+    @State private var pendingGroupPhotoIDs: [UUID] = []
+    @State private var isShowingNewPostAlert = false
+    @State private var draftPostName = ""
+
+    // Post rename state
+    @State private var renamingPost: PhotoPost?
+    @State private var renameText = ""
+
+    // Selection mode for grouping existing ungrouped prints
+    @State private var isSelectingToGroup = false
+    @State private var selectedPhotoIDs: [UUID] = []
 
     private let columns = [
         GridItem(.adaptive(minimum: 156, maximum: 220), spacing: 18)
     ]
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: .bottom) {
             galleryBackground
 
-            if store.items.isEmpty {
+            if store.galleryEntries.isEmpty {
                 emptyGallery
             } else {
                 ScrollView {
-                    LazyVGrid(columns: columns, spacing: 18) {
-                        ForEach(store.items) { item in
-                            printTile(item)
+                    LazyVGrid(columns: columns, spacing: 20) {
+                        ForEach(store.galleryEntries) { entry in
+                            entryTile(entry)
                         }
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 12)
-                    .padding(.bottom, 32)
+                    .padding(.bottom, isSelectingToGroup ? 88 : 32)
                 }
             }
+
+            if isSelectingToGroup {
+                selectionGroupBar
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 12)
+                    .transition(.opacity.combined(with: reduceMotion ? .identity : .move(edge: .bottom)))
+            }
+
+            if store.isImportingBatch {
+                importingBadge
+                    .padding(.bottom, 24)
+                    .transition(.opacity)
+            }
         }
+        .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: isSelectingToGroup)
+        .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.isImportingBatch)
         .navigationTitle("Photato")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.large)
         #endif
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                #if os(macOS)
-                Button {
-                    isShowingFileImporter = true
-                } label: {
-                    Label("Open File", systemImage: "folder")
-                }
-                .keyboardShortcut("o", modifiers: .command)
-                #endif
+                if isSelectingToGroup {
+                    Button("Cancel") {
+                        exitSelectionMode()
+                    }
+                } else {
+                    if store.ungroupedItems.count >= 2 {
+                        Button("Select") {
+                            isSelectingToGroup = true
+                            selectedPhotoIDs = []
+                        }
+                        .accessibilityIdentifier("selectToGroupButton")
+                    }
 
-                PhotosPicker(selection: $pickerItem, matching: .images, photoLibrary: .shared()) {
-                    Image(systemName: "plus")
+                    #if os(macOS)
+                    Button {
+                        isShowingFileImporter = true
+                    } label: {
+                        Label("Open Files", systemImage: "folder")
+                    }
+                    .keyboardShortcut("o", modifiers: .command)
+                    #endif
+
+                    PhotosPicker(
+                        selection: $pickerItems,
+                        maxSelectionCount: 20,
+                        selectionBehavior: .ordered,
+                        matching: .images,
+                        photoLibrary: .shared()
+                    ) {
+                        Image(systemName: "plus")
+                    }
+                    .accessibilityLabel("Add Photos")
+                    .accessibilityIdentifier("galleryAddPhotoButton")
                 }
-                .accessibilityLabel("Add Photo")
-                .accessibilityIdentifier("galleryAddPhotoButton")
             }
         }
-        .onChange(of: pickerItem) { _, newItem in
-            guard let newItem else { return }
+        .onChange(of: pickerItems) { _, newItems in
+            guard !newItems.isEmpty else { return }
+            let captured = newItems
+            pickerItems = []
             Task {
-                if let data = try? await newItem.loadTransferable(type: Data.self) {
-                    onOpenNewPhoto(data)
+                var loaded: [Data] = []
+                for item in captured {
+                    if let data = try? await item.loadTransferable(type: Data.self) {
+                        loaded.append(data)
+                    }
                 }
-                pickerItem = nil
+                handleImportedData(loaded)
             }
         }
         .fileImporter(
             isPresented: $isShowingFileImporter,
-            allowedContentTypes: [.image]
+            allowedContentTypes: [.image],
+            allowsMultipleSelection: true
         ) { result in
-            if case .success(let url) = result {
-                onOpenNewPhotoURL(url)
+            if case .success(let urls) = result {
+                let loaded = store.readDataFromURLs(urls)
+                handleImportedData(loaded)
             }
         }
         .dropDestination(for: URL.self) { urls, _ in
-            guard let first = urls.first else { return false }
-            onOpenNewPhotoURL(first)
-            return true
+            guard !urls.isEmpty else { return false }
+            let loaded = store.readDataFromURLs(urls)
+            handleImportedData(loaded)
+            return !loaded.isEmpty
         }
+        .alert("Name Your Post", isPresented: $isShowingNewPostAlert) {
+            TextField("e.g. Coastal Dusk", text: $draftPostName)
+            Button("Create") {
+                commitPendingPostCreation()
+            }
+            Button("Cancel", role: .cancel) {
+                pendingImportData = []
+                pendingGroupPhotoIDs = []
+                draftPostName = ""
+            }
+        } message: {
+            let count = pendingImportData.isEmpty ? pendingGroupPhotoIDs.count : pendingImportData.count
+            Text(count == 1
+                 ? "Give this post a name in your gallery."
+                 : "Group these \(count) photos into a post in your gallery.")
+        }
+        .alert("Rename Post", isPresented: Binding(
+            get: { renamingPost != nil },
+            set: { if !$0 { renamingPost = nil } }
+        )) {
+            TextField("Post name", text: $renameText)
+            Button("Save") {
+                if let post = renamingPost {
+                    store.renamePost(id: post.id, name: renameText)
+                }
+                renamingPost = nil
+            }
+            Button("Cancel", role: .cancel) {
+                renamingPost = nil
+            }
+        }
+    }
+
+    private func handleImportedData(_ dataList: [Data]) {
+        guard !dataList.isEmpty else { return }
+        if dataList.count == 1, let first = dataList.first {
+            onOpenSinglePhoto(first)
+        } else {
+            pendingImportData = dataList
+            pendingGroupPhotoIDs = []
+            draftPostName = ""
+            isShowingNewPostAlert = true
+        }
+    }
+
+    private func commitPendingPostCreation() {
+        let name = draftPostName
+        draftPostName = ""
+
+        if !pendingImportData.isEmpty {
+            let batch = pendingImportData
+            pendingImportData = []
+            onOpenPostBatch(batch, name)
+        } else if !pendingGroupPhotoIDs.isEmpty {
+            let ids = pendingGroupPhotoIDs
+            pendingGroupPhotoIDs = []
+            exitSelectionMode()
+            if let post = store.createPostFromSelection(name: name, photoIDs: ids) {
+                onSelectPost(post)
+            }
+        }
+    }
+
+    private func exitSelectionMode() {
+        isSelectingToGroup = false
+        selectedPhotoIDs = []
+    }
+
+    private func toggleSelection(for id: UUID) {
+        if let idx = selectedPhotoIDs.firstIndex(of: id) {
+            selectedPhotoIDs.remove(at: idx)
+        } else {
+            selectedPhotoIDs.append(id)
+        }
+    }
+
+    private var selectionGroupBar: some View {
+        HStack(spacing: 12) {
+            Text(selectedPhotoIDs.isEmpty ? "Tap photos to group" : "\(selectedPhotoIDs.count) selected")
+                .font(.subheadline.weight(.medium).monospacedDigit())
+                .foregroundStyle(.secondary)
+
+            Spacer(minLength: 8)
+
+            Button {
+                pendingImportData = []
+                pendingGroupPhotoIDs = selectedPhotoIDs
+                draftPostName = ""
+                isShowingNewPostAlert = true
+            } label: {
+                Label("Group into Post", systemImage: "square.stack")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 6)
+                    .frame(minHeight: 30)
+            }
+            .buttonStyle(.glassProminent)
+            .buttonBorderShape(.capsule)
+            .disabled(selectedPhotoIDs.isEmpty)
+            .accessibilityIdentifier("confirmGroupIntoPostButton")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .glassEffect(.regular, in: .capsule)
+        .frame(maxWidth: 420)
+    }
+
+    private var importingBadge: some View {
+        HStack(spacing: 10) {
+            ProgressView().controlSize(.small)
+            Text("Creating Post…")
+                .font(.footnote.weight(.medium))
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .glassEffect(.regular, in: .capsule)
     }
 
     private var galleryBackground: some View {
         ZStack {
             (colorScheme == .dark ? Color(white: 0.055) : Color(red: 0.968, green: 0.965, blue: 0.958))
 
-            if store.items.isEmpty {
+            if store.galleryEntries.isEmpty {
                 RadialGradient(
                     colors: [
                         Color(red: 0.84, green: 0.72, blue: 0.60).opacity(colorScheme == .dark ? 0.16 : 0.22),
@@ -107,14 +281,92 @@ struct GalleryView: View {
     }
 
     @ViewBuilder
-    private func printTile(_ item: FramedPhoto) -> some View {
-        let button = Button {
-            onSelectItem(item)
+    private func entryTile(_ entry: GalleryEntry) -> some View {
+        switch entry {
+        case .post(let post, let photos):
+            postTile(post: post, photos: photos)
+        case .single(let item):
+            singlePrintTile(item)
+        }
+    }
+
+    @ViewBuilder
+    private func postTile(post: PhotoPost, photos: [FramedPhoto]) -> some View {
+        let card = Button {
+            if !isSelectingToGroup {
+                onSelectPost(post)
+            }
         } label: {
-            GalleryPrintCard(
-                url: store.galleryStore.thumbnailURL(for: item),
-                cacheKey: "\(item.id.uuidString)-\(item.updatedAt.timeIntervalSince1970)"
+            GalleryPostStackCard(
+                post: post,
+                photos: photos,
+                galleryStore: store.galleryStore,
+                reduceMotion: reduceMotion
             )
+            .opacity(isSelectingToGroup ? 0.42 : 1.0)
+        }
+        .buttonStyle(TactilePrintButtonStyle(reduceMotion: reduceMotion))
+        .disabled(isSelectingToGroup)
+        .contextMenu {
+            Button {
+                onSelectPost(post)
+            } label: {
+                Label("Open Post", systemImage: "square.stack")
+            }
+
+            Button {
+                renamingPost = post
+                renameText = post.name
+            } label: {
+                Label("Rename Post", systemImage: "pencil")
+            }
+
+            Button {
+                store.ungroupPost(post)
+            } label: {
+                Label("Ungroup Photos", systemImage: "rectangle.grid.2x2")
+            }
+
+            Divider()
+
+            Button(role: .destructive) {
+                store.deletePost(post)
+            } label: {
+                Label("Delete Post", systemImage: "trash")
+            }
+        }
+        .accessibilityLabel("\(post.name), post with \(photos.count) \(photos.count == 1 ? "photo" : "photos")")
+        .accessibilityHint("Opens this post in the editor.")
+
+        #if os(iOS)
+        card.matchedTransitionSource(id: post.id, in: heroNamespace)
+        #else
+        card
+        #endif
+    }
+
+    @ViewBuilder
+    private func singlePrintTile(_ item: FramedPhoto) -> some View {
+        let selectionOrder = selectedPhotoIDs.firstIndex(of: item.id).map { $0 + 1 }
+
+        let button = Button {
+            if isSelectingToGroup {
+                toggleSelection(for: item.id)
+            } else {
+                onSelectItem(item)
+            }
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                GalleryPrintCard(
+                    url: store.galleryStore.thumbnailURL(for: item),
+                    cacheKey: "\(item.id.uuidString)-\(item.updatedAt.timeIntervalSince1970)"
+                )
+
+                if isSelectingToGroup {
+                    selectionBadge(order: selectionOrder)
+                        .padding(10)
+                }
+            }
         }
         .buttonStyle(TactilePrintButtonStyle(reduceMotion: reduceMotion))
         .contextMenu {
@@ -124,6 +376,15 @@ struct GalleryView: View {
                 Label("Edit", systemImage: "slider.horizontal.3")
             }
 
+            Button {
+                pendingImportData = []
+                pendingGroupPhotoIDs = [item.id]
+                draftPostName = ""
+                isShowingNewPostAlert = true
+            } label: {
+                Label("Create Post…", systemImage: "square.stack")
+            }
+
             Button(role: .destructive) {
                 store.deleteItem(item)
             } label: {
@@ -131,7 +392,7 @@ struct GalleryView: View {
             }
         }
         .accessibilityLabel(tileAccessibilityLabel(item))
-        .accessibilityHint("Opens this photograph in the editor.")
+        .accessibilityHint(isSelectingToGroup ? "Selects this photo for grouping." : "Opens this photograph in the editor.")
 
         #if os(iOS)
         button.matchedTransitionSource(id: item.id, in: heroNamespace)
@@ -140,12 +401,32 @@ struct GalleryView: View {
         #endif
     }
 
+    private func selectionBadge(order: Int?) -> some View {
+        ZStack {
+            Circle()
+                .fill(order != nil ? Color.accentColor : Color.black.opacity(0.35))
+                .frame(width: 26, height: 26)
+                .overlay(Circle().strokeBorder(.white, lineWidth: 1.5))
+
+            if let order {
+                Text("\(order)")
+                    .font(.caption.weight(.bold).monospacedDigit())
+                    .foregroundStyle(.white)
+            }
+        }
+    }
+
     /// Snapseed-inspired cascading print stack + Polaroid-inspired interactive hero mat empty state.
     private var emptyGallery: some View {
         VStack(spacing: 24) {
-            PhotosPicker(selection: $pickerItem, matching: .images, photoLibrary: .shared()) {
+            PhotosPicker(
+                selection: $pickerItems,
+                maxSelectionCount: 20,
+                selectionBehavior: .ordered,
+                matching: .images,
+                photoLibrary: .shared()
+            ) {
                 ZStack {
-                    // Back-left print card
                     DecorativeMiniMat(
                         topColor: Color(red: 0.18, green: 0.29, blue: 0.25),
                         midColor: Color(red: 0.34, green: 0.49, blue: 0.42),
@@ -163,7 +444,6 @@ struct GalleryView: View {
                         value: emptyStackSettled
                     )
 
-                    // Back-right print card
                     DecorativeMiniMat(
                         topColor: Color(red: 0.16, green: 0.24, blue: 0.32),
                         midColor: Color(red: 0.86, green: 0.66, blue: 0.49),
@@ -181,7 +461,6 @@ struct GalleryView: View {
                         value: emptyStackSettled
                     )
 
-                    // Front interactive hero mat
                     interactiveHeroMat
                         .rotationEffect(.degrees(emptyStackSettled ? (isHoveringEmptyStack ? 0 : -1.2) : 0))
                         .offset(y: emptyStackSettled ? (isHoveringEmptyStack ? -6 : 0) : -14)
@@ -194,12 +473,12 @@ struct GalleryView: View {
             .onHover { hovering in
                 isHoveringEmptyStack = hovering
             }
-            .accessibilityLabel("Choose Photo")
-            .accessibilityHint("Select a photograph to place onto a 3 by 4 white mat.")
+            .accessibilityLabel("Choose Photos")
+            .accessibilityHint("Select one or multiple photographs to frame or group into a post.")
             .accessibilityIdentifier("emptyChoosePhotoButton")
 
             VStack(spacing: 12) {
-                Text("Drop or pick a photo to frame with EXIF metadata.")
+                Text("Pick one photo or select multiple to create a post.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -209,7 +488,7 @@ struct GalleryView: View {
                 Button {
                     isShowingFileImporter = true
                 } label: {
-                    Label("Open File", systemImage: "folder")
+                    Label("Open Files", systemImage: "folder")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.large)
@@ -256,7 +535,7 @@ struct GalleryView: View {
                             .foregroundStyle(.white)
                     }
 
-                    Text("Choose Photo")
+                    Text("Choose Photos")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color(white: 0.14))
                 }
@@ -289,6 +568,78 @@ struct GalleryView: View {
         let parts = [item.metadata.device, item.metadata.lens]
             .filter { !$0.isEmpty }
         return parts.isEmpty ? "Framed photograph" : parts.joined(separator: ", ")
+    }
+}
+
+/// Fanned white-mat stack card representing a user-named Post group in the Gallery (Option A).
+private struct GalleryPostStackCard: View {
+    let post: PhotoPost
+    let photos: [FramedPhoto]
+    let galleryStore: GalleryStore
+    let reduceMotion: Bool
+
+    @State private var isHovering = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack {
+                if photos.count >= 3 {
+                    let third = photos[2]
+                    ThumbnailImageView(
+                        url: galleryStore.thumbnailURL(for: third),
+                        cacheKey: "\(third.id.uuidString)-\(third.updatedAt.timeIntervalSince1970)"
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                    .shadow(color: .black.opacity(0.10), radius: 6, y: 3)
+                    .scaleEffect(0.93)
+                    .rotationEffect(.degrees(isHovering ? -7.5 : -4.5))
+                    .offset(x: isHovering ? -8 : -4, y: 2)
+                }
+
+                if photos.count >= 2 {
+                    let second = photos[1]
+                    ThumbnailImageView(
+                        url: galleryStore.thumbnailURL(for: second),
+                        cacheKey: "\(second.id.uuidString)-\(second.updatedAt.timeIntervalSince1970)"
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                    .shadow(color: .black.opacity(0.12), radius: 7, y: 3)
+                    .scaleEffect(0.95)
+                    .rotationEffect(.degrees(isHovering ? 8 : 5))
+                    .offset(x: isHovering ? 8 : 4, y: 1)
+                }
+
+                if let cover = photos.first {
+                    GalleryPrintCard(
+                        url: galleryStore.thumbnailURL(for: cover),
+                        cacheKey: "\(cover.id.uuidString)-\(cover.updatedAt.timeIntervalSince1970)"
+                    )
+                    .overlay(alignment: .topTrailing) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "square.on.square")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("\(photos.count)")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(.black.opacity(0.62), in: Capsule())
+                        .padding(10)
+                    }
+                }
+            }
+            .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: isHovering)
+            .onHover { hovering in
+                isHovering = hovering
+            }
+
+            Text(post.name.isEmpty ? "Untitled Post" : post.name)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .padding(.horizontal, 2)
+        }
     }
 }
 

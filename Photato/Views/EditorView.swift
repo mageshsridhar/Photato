@@ -14,8 +14,12 @@ struct EditorView: View {
     @State private var isShowingExifSheet = false
     @State private var isShowingInspector = true
     @State private var isShowingFileExporter = false
+    @State private var isShowingFolderExporter = false
     @State private var exportDocument: ExportedJPEGDocument?
     @State private var shutterFlashOpacity: Double = 0
+    @State private var appendPickerItems: [PhotosPickerItem] = []
+    @State private var isShowingRenamePostAlert = false
+    @State private var renamePostDraft = ""
 
     private var usesInspectorSidebar: Bool {
         #if os(macOS)
@@ -30,8 +34,8 @@ struct EditorView: View {
             AmbientPhotoAuraBackground(palette: store.activeAura)
                 .animation(PhotatoMotion.spring(reduceMotion: reduceMotion, expressive: true), value: store.activeAura)
 
-            VStack(spacing: usesInspectorSidebar ? 0 : 16) {
-                if store.isLoadingPhoto {
+            VStack(spacing: usesInspectorSidebar ? 12 : 14) {
+                if store.isLoadingPhoto && store.previewImage == nil {
                     loadingSkeleton
                 } else if let previewImage = store.previewImage {
                     RibbonPreviewView(
@@ -48,8 +52,14 @@ struct EditorView: View {
                     }
                     .frame(maxWidth: usesInspectorSidebar ? .infinity : 460, maxHeight: .infinity)
                     .padding(.horizontal, usesInspectorSidebar ? 28 : 18)
-                    .padding(.top, usesInspectorSidebar ? 12 : 6)
-                    .padding(.bottom, usesInspectorSidebar ? 24 : 0)
+                    .padding(.top, usesInspectorSidebar ? 10 : 4)
+                    .padding(.bottom, usesInspectorSidebar && !store.isEditingPost ? 20 : 0)
+
+                    if store.isEditingPost {
+                        postFilmstrip
+                            .padding(.horizontal, 18)
+                            .padding(.bottom, usesInspectorSidebar ? 14 : 0)
+                    }
 
                     if !usesInspectorSidebar {
                         bottomActionBar
@@ -62,7 +72,7 @@ struct EditorView: View {
 
             if let status = store.statusMessage {
                 statusToast(status)
-                    .padding(.bottom, usesInspectorSidebar ? 24 : 74)
+                    .padding(.bottom, usesInspectorSidebar ? (store.isEditingPost ? 84 : 24) : 74)
                     .transition(.opacity.combined(with: reduceMotion ? .identity : .move(edge: .bottom)))
             }
         }
@@ -80,6 +90,20 @@ struct EditorView: View {
                 }
             }
         }
+        .onChange(of: appendPickerItems) { _, newItems in
+            guard !newItems.isEmpty else { return }
+            let captured = newItems
+            appendPickerItems = []
+            Task {
+                var loaded: [Data] = []
+                for item in captured {
+                    if let data = try? await item.loadTransferable(type: Data.self) {
+                        loaded.append(data)
+                    }
+                }
+                await store.appendPhotosToActivePost(dataList: loaded)
+            }
+        }
         .onAppear {
             store.mat = .white
         }
@@ -88,10 +112,34 @@ struct EditorView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
+            if store.isEditingPost {
+                ToolbarItem(placement: .principal) {
+                    Button {
+                        renamePostDraft = store.activePostName
+                        isShowingRenamePostAlert = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(store.activePostName.isEmpty ? "Untitled Post" : store.activePostName)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                            Text("\(store.activeSlideIndex + 1)/\(store.activePostPhotoIDs.count)")
+                                .font(.caption.weight(.medium).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(store.activePostName), slide \(store.activeSlideIndex + 1) of \(store.activePostPhotoIDs.count)")
+                    .accessibilityHint("Tap to rename this post.")
+                }
+            }
+
             if usesInspectorSidebar && store.hasPhoto {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .snappy(duration: 0.24, extraBounce: 0)) {
+                        withAnimation(PhotatoMotion.spring(reduceMotion: reduceMotion)) {
                             isShowingInspector.toggle()
                         }
                     } label: {
@@ -118,7 +166,8 @@ struct EditorView: View {
             ExifInspectorView(
                 store: store,
                 reduceMotion: reduceMotion,
-                onExportFile: triggerFileExport
+                onExportCurrentFile: triggerFileExport,
+                onExportPostFolder: { isShowingFolderExporter = true }
             )
             .inspectorColumnWidth(min: 270, ideal: 310, max: 360)
         }
@@ -132,10 +181,36 @@ struct EditorView: View {
                 store.showStatus("Exported 1080 × 1440 JPEG")
             }
         }
+        #if os(macOS)
+        .fileImporter(
+            isPresented: $isShowingFolderExporter,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let folder = urls.first {
+                Task { await store.exportActivePostToFolder(folder) }
+            }
+        }
+        #endif
         .dropDestination(for: URL.self) { urls, _ in
-            guard let first = urls.first else { return false }
-            Task { await store.importPhoto(from: first) }
+            guard !urls.isEmpty else { return false }
+            let loaded = store.readDataFromURLs(urls)
+            guard !loaded.isEmpty else { return false }
+            if store.isEditingPost {
+                Task { await store.appendPhotosToActivePost(dataList: loaded) }
+            } else if let first = loaded.first {
+                Task { await store.importPhoto(data: first) }
+            }
             return true
+        }
+        .alert("Rename Post", isPresented: $isShowingRenamePostAlert) {
+            TextField("Post name", text: $renamePostDraft)
+            Button("Save") {
+                if let postID = store.activePostID {
+                    store.renamePost(id: postID, name: renamePostDraft)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
         }
         .alert("Couldn't Complete Action", isPresented: Binding(
             get: { store.errorMessage != nil },
@@ -154,6 +229,85 @@ struct EditorView: View {
                 isShowingFileExporter = true
             }
         }
+    }
+
+    /// Compact translucent carousel filmstrip for navigating, reordering, and adding photos in a Post.
+    private var postFilmstrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(Array(store.activePostItems.enumerated()), id: \.element.id) { index, item in
+                    let isSelected = item.id == store.activeItemID
+                    Button {
+                        Task { await store.switchSlide(to: item.id) }
+                    } label: {
+                        ThumbnailImageView(
+                            url: store.galleryStore.thumbnailURL(for: item),
+                            cacheKey: "\(item.id.uuidString)-\(item.updatedAt.timeIntervalSince1970)"
+                        )
+                        .frame(width: 34, height: 45)
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .strokeBorder(isSelected ? Color.accentColor : Color.black.opacity(0.10), lineWidth: isSelected ? 2 : 0.75)
+                        }
+                        .scaleEffect(isSelected ? 1.06 : 0.96)
+                        .opacity(isSelected ? 1.0 : 0.72)
+                        .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: isSelected)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        if index > 0 {
+                            Button {
+                                store.moveSlideInActivePost(id: item.id, offset: -1)
+                            } label: {
+                                Label("Move Earlier", systemImage: "arrow.left")
+                            }
+                        }
+
+                        if index < store.activePostItems.count - 1 {
+                            Button {
+                                store.moveSlideInActivePost(id: item.id, offset: 1)
+                            } label: {
+                                Label("Move Later", systemImage: "arrow.right")
+                            }
+                        }
+
+                        Divider()
+
+                        Button(role: .destructive) {
+                            Task { await store.removeSlideFromActivePost(id: item.id) }
+                        } label: {
+                            Label("Remove from Post", systemImage: "minus.circle")
+                        }
+                    }
+                    .accessibilityLabel("Slide \(index + 1) of \(store.activePostItems.count)")
+                }
+
+                PhotosPicker(
+                    selection: $appendPickerItems,
+                    maxSelectionCount: 20,
+                    selectionBehavior: .ordered,
+                    matching: .images,
+                    photoLibrary: .shared()
+                ) {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .strokeBorder(Color.secondary.opacity(0.45), style: StrokeStyle(lineWidth: 1.2, dash: [3, 3]))
+                        .frame(width: 34, height: 45)
+                        .overlay {
+                            Image(systemName: "plus")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                }
+                .accessibilityLabel("Add Photos to Post")
+                .accessibilityIdentifier("appendToPostButton")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .frame(maxWidth: 460)
     }
 
     /// Bottom thumb-reachable Liquid Glass bar on iPhone (compact width): EXIF (+ optional Reset) left, Share + Save right.
@@ -175,7 +329,7 @@ struct EditorView: View {
                         Divider().frame(height: 16)
 
                         Button {
-                            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .snappy(duration: 0.24, extraBounce: 0)) {
+                            withAnimation(PhotatoMotion.spring(reduceMotion: reduceMotion)) {
                                 store.resetCrop()
                             }
                         } label: {
@@ -190,7 +344,7 @@ struct EditorView: View {
                 .padding(.horizontal, 16)
                 .frame(minHeight: 44)
                 .glassEffect(.regular.interactive(), in: .capsule)
-                .animation(reduceMotion ? .easeOut(duration: 0.14) : .snappy(duration: 0.24, extraBounce: 0), value: store.crop != .identity)
+                .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.crop != .identity)
 
                 Spacer(minLength: 8)
 
@@ -226,10 +380,20 @@ struct EditorView: View {
     private var exportControl: some View {
         #if os(iOS)
         Menu {
+            if store.isEditingPost && store.activePostItems.count > 1 {
+                Button {
+                    Task { await store.exportActivePostToPhotosLibrary() }
+                } label: {
+                    Label("Save All \(store.activePostItems.count) to Photos", systemImage: "square.stack.3d.up")
+                }
+
+                Divider()
+            }
+
             Button {
                 Task { await store.exportToPhotosLibrary() }
             } label: {
-                Label("Save to Photos", systemImage: "square.and.arrow.down")
+                Label(store.isEditingPost ? "Save Current to Photos" : "Save to Photos", systemImage: "square.and.arrow.down")
             }
 
             Button {
@@ -355,7 +519,8 @@ private struct ExifFormFields: View {
 private struct ExifInspectorView: View {
     @Bindable var store: PhotatoStore
     let reduceMotion: Bool
-    let onExportFile: () -> Void
+    let onExportCurrentFile: () -> Void
+    let onExportPostFolder: () -> Void
 
     var body: some View {
         Form {
@@ -373,7 +538,7 @@ private struct ExifInspectorView: View {
 
                 if store.crop != .identity {
                     Button {
-                        withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .snappy(duration: 0.24, extraBounce: 0)) {
+                        withAnimation(PhotatoMotion.spring(reduceMotion: reduceMotion)) {
                             store.resetCrop()
                         }
                     } label: {
@@ -387,7 +552,7 @@ private struct ExifInspectorView: View {
             if store.crop != .identity {
                 Section("Crop") {
                     Button {
-                        withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .snappy(duration: 0.24, extraBounce: 0)) {
+                        withAnimation(PhotatoMotion.spring(reduceMotion: reduceMotion)) {
                             store.resetCrop()
                         }
                     } label: {
@@ -412,14 +577,24 @@ private struct ExifInspectorView: View {
         HStack(spacing: 10) {
             #if os(iOS)
             Menu {
-                Button {
-                    Task { await store.exportToPhotosLibrary() }
-                } label: {
-                    Label("Save to Photos", systemImage: "square.and.arrow.down")
+                if store.isEditingPost && store.activePostItems.count > 1 {
+                    Button {
+                        Task { await store.exportActivePostToPhotosLibrary() }
+                    } label: {
+                        Label("Save All \(store.activePostItems.count) to Photos", systemImage: "square.stack.3d.up")
+                    }
+
+                    Divider()
                 }
 
                 Button {
-                    onExportFile()
+                    Task { await store.exportToPhotosLibrary() }
+                } label: {
+                    Label(store.isEditingPost ? "Save Current to Photos" : "Save to Photos", systemImage: "square.and.arrow.down")
+                }
+
+                Button {
+                    onExportCurrentFile()
                 } label: {
                     Label("Save to Files", systemImage: "folder")
                 }
@@ -447,25 +622,56 @@ private struct ExifInspectorView: View {
             .accessibilityLabel("Export for Instagram")
             .accessibilityIdentifier("exportButton")
             #else
-            Button {
-                onExportFile()
-            } label: {
-                Group {
-                    if store.isExporting {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Label("Export", systemImage: "square.and.arrow.up")
-                            .font(.subheadline.weight(.medium))
+            if store.isEditingPost && store.activePostItems.count > 1 {
+                Menu {
+                    Button {
+                        onExportPostFolder()
+                    } label: {
+                        Label("Export All \(store.activePostItems.count) to Folder…", systemImage: "folder.badge.plus")
                     }
+
+                    Button {
+                        onExportCurrentFile()
+                    } label: {
+                        Label("Export Current JPEG…", systemImage: "square.and.arrow.up")
+                    }
+                } label: {
+                    Group {
+                        if store.isExporting {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label("Export", systemImage: "square.and.arrow.up")
+                                .font(.subheadline.weight(.medium))
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 32)
                 }
-                .frame(maxWidth: .infinity)
-                .frame(height: 32)
+                .menuStyle(.button)
+                .buttonStyle(.glass)
+                .buttonBorderShape(.capsule)
+                .accessibilityIdentifier("exportButton")
+            } else {
+                Button {
+                    onExportCurrentFile()
+                } label: {
+                    Group {
+                        if store.isExporting {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label("Export", systemImage: "square.and.arrow.up")
+                                .font(.subheadline.weight(.medium))
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 32)
+                }
+                .buttonStyle(.glass)
+                .buttonBorderShape(.capsule)
+                .keyboardShortcut("e", modifiers: .command)
+                .accessibilityLabel("Export 1080 by 1440 JPEG")
+                .accessibilityIdentifier("exportButton")
             }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.capsule)
-            .keyboardShortcut("e", modifiers: .command)
-            .accessibilityLabel("Export 1080 by 1440 JPEG")
-            .accessibilityIdentifier("exportButton")
             #endif
 
             Button {

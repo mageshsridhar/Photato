@@ -428,12 +428,14 @@ struct EditorView: View {
     private var bottomActionBar: some View {
         GlassEffectContainer(spacing: 12) {
             HStack(spacing: 10) {
-                HStack(spacing: 14) {
+                HStack(spacing: 12) {
                     Button {
                         isShowingExifSheet = true
                     } label: {
                         Label("EXIF", systemImage: "info.circle")
                             .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Edit EXIF Details")
@@ -447,15 +449,18 @@ struct EditorView: View {
                                 store.resetCrop()
                             }
                         } label: {
-                            Label("Reset", systemImage: "arrow.counterclockwise")
+                            Image(systemName: "arrow.counterclockwise")
                                 .font(.subheadline.weight(.medium))
+                                .frame(minWidth: 24, minHeight: 24)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .keyboardShortcut("0", modifiers: .command)
+                        .accessibilityLabel("Reset Crop")
                         .accessibilityIdentifier("resetCropButton")
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 14)
                 .frame(minHeight: 44)
                 .glassEffect(.regular.interactive(), in: .capsule)
                 .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.crop != .identity)
@@ -844,6 +849,7 @@ private struct SaveActionLabel: View {
         ZStack {
             Text("Save")
                 .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
                 .opacity(didJustSave ? 0 : 1)
                 .scaleEffect(didJustSave && !reduceMotion ? 0.88 : 1)
 
@@ -852,10 +858,12 @@ private struct SaveActionLabel: View {
                     .font(.subheadline.weight(.bold))
                 Text("Saved")
                     .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
             }
             .opacity(didJustSave ? 1 : 0)
             .scaleEffect(didJustSave || reduceMotion ? 1 : 0.88)
         }
+        .fixedSize(horizontal: true, vertical: false)
         .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: didJustSave)
     }
 }

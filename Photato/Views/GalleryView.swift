@@ -23,7 +23,7 @@ struct GalleryView: View {
                 emptyGallery
             } else {
                 ScrollView {
-                    LazyVGrid(columns: columns, spacing: 20) {
+                    LazyVGrid(columns: columns, spacing: 16) {
                         ForEach(store.items) { item in
                             printTile(item)
                         }
@@ -84,31 +84,13 @@ struct GalleryView: View {
         Button {
             onSelectItem(item)
         } label: {
-            VStack(alignment: .leading, spacing: 7) {
-                ThumbnailImageView(
-                    url: store.galleryStore.thumbnailURL(for: item),
-                    cacheKey: "\(item.id.uuidString)-\(item.updatedAt.timeIntervalSince1970)"
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-                .shadow(color: .black.opacity(0.07), radius: 2, y: 1)
-                .shadow(color: .black.opacity(0.14), radius: 10, y: 5)
-
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(item.metadata.device.isEmpty ? "Untitled" : item.metadata.device)
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-
-                    Spacer(minLength: 4)
-
-                    if !item.metadata.lens.isEmpty {
-                        Text(item.metadata.lens)
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-            }
+            ThumbnailImageView(
+                url: store.galleryStore.thumbnailURL(for: item),
+                cacheKey: "\(item.id.uuidString)-\(item.updatedAt.timeIntervalSince1970)"
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+            .shadow(color: .black.opacity(0.07), radius: 2, y: 1)
+            .shadow(color: .black.opacity(0.14), radius: 10, y: 5)
         }
         .buttonStyle(.plain)
         .contextMenu {

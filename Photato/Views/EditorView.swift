@@ -27,7 +27,8 @@ struct EditorView: View {
                     .padding(.horizontal, 18)
                     .padding(.top, 6)
 
-                    floatingEditorPill
+                    bottomActionBar
+                        .padding(.horizontal, 20)
                         .padding(.bottom, 10)
                 }
             }
@@ -35,7 +36,7 @@ struct EditorView: View {
 
             if let status = store.statusMessage {
                 statusToast(status)
-                    .padding(.bottom, 72)
+                    .padding(.bottom, 74)
                     .transition(.opacity.combined(with: reduceMotion ? .identity : .move(edge: .bottom)))
             }
         }
@@ -47,27 +48,6 @@ struct EditorView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                if store.hasPhoto {
-                    exportControl
-                }
-            }
-
-            ToolbarItem(placement: .confirmationAction) {
-                if store.hasPhoto {
-                    Button {
-                        Task { await store.saveToGallery() }
-                    } label: {
-                        Text("Save")
-                            .fontWeight(.semibold)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut("s", modifiers: .command)
-                    .accessibilityIdentifier("saveToGalleryButton")
-                }
-            }
-        }
         .sheet(isPresented: $isShowingExifSheet) {
             ExifEditorSheet(metadata: $store.metadata)
                 .presentationDetents([.fraction(0.62), .large])
@@ -98,53 +78,75 @@ struct EditorView: View {
         }
     }
 
-    /// Single compact Liquid Glass pill at the bottom: EXIF sheet + optional zoom/reset controls.
-    private var floatingEditorPill: some View {
-        HStack(spacing: 14) {
-            Button {
-                isShowingExifSheet = true
-            } label: {
-                Label("EXIF", systemImage: "info.circle")
-                    .font(.subheadline.weight(.medium))
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("editExifButton")
+    /// Bottom thumb-reachable Liquid Glass bar: EXIF (+ optional Reset / macOS zoom) left, Share + Save right.
+    private var bottomActionBar: some View {
+        GlassEffectContainer(spacing: 12) {
+            HStack(spacing: 10) {
+                HStack(spacing: 14) {
+                    Button {
+                        isShowingExifSheet = true
+                    } label: {
+                        Label("EXIF", systemImage: "info.circle")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("editExifButton")
 
-            #if os(macOS)
-            Divider().frame(height: 16)
+                    #if os(macOS)
+                    Divider().frame(height: 16)
 
-            HStack(spacing: 6) {
-                Text(String(format: "%.2f×", store.crop.zoom))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(minWidth: 38, alignment: .leading)
+                    HStack(spacing: 6) {
+                        Text(String(format: "%.2f×", store.crop.zoom))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(minWidth: 38, alignment: .leading)
 
-                Slider(value: $store.crop.zoom, in: CropState.minZoom...CropState.maxZoom)
-                    .frame(width: 110)
-                    .accessibilityLabel("Crop Zoom")
-            }
-            #endif
+                        Slider(value: $store.crop.zoom, in: CropState.minZoom...CropState.maxZoom)
+                            .frame(width: 110)
+                            .accessibilityLabel("Crop Zoom")
+                    }
+                    #endif
 
-            if store.crop != .identity {
-                Divider().frame(height: 16)
+                    if store.crop != .identity {
+                        Divider().frame(height: 16)
+
+                        Button {
+                            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .snappy(duration: 0.24, extraBounce: 0)) {
+                                store.resetCrop()
+                            }
+                        } label: {
+                            Label("Reset", systemImage: "arrow.counterclockwise")
+                                .font(.subheadline.weight(.medium))
+                        }
+                        .buttonStyle(.plain)
+                        .keyboardShortcut("0", modifiers: .command)
+                        .accessibilityIdentifier("resetCropButton")
+                    }
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 44)
+                .glassEffect(.regular.interactive(), in: .capsule)
+                .animation(reduceMotion ? .easeOut(duration: 0.14) : .snappy(duration: 0.22, extraBounce: 0), value: store.crop != .identity)
+
+                Spacer(minLength: 8)
+
+                exportControl
 
                 Button {
-                    withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .snappy(duration: 0.24, extraBounce: 0)) {
-                        store.resetCrop()
-                    }
+                    Task { await store.saveToGallery() }
                 } label: {
-                    Label("Reset", systemImage: "arrow.counterclockwise")
-                        .font(.subheadline.weight(.medium))
+                    Text("Save")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 30)
                 }
-                .buttonStyle(.plain)
-                .keyboardShortcut("0", modifiers: .command)
-                .accessibilityIdentifier("resetCropButton")
+                .buttonStyle(.glassProminent)
+                .buttonBorderShape(.capsule)
+                .keyboardShortcut("s", modifiers: .command)
+                .accessibilityIdentifier("saveToGalleryButton")
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 10)
-        .glassEffect(.regular.interactive(), in: .capsule)
-        .animation(reduceMotion ? .easeOut(duration: 0.14) : .snappy(duration: 0.22, extraBounce: 0), value: store.crop != .identity)
+        .frame(maxWidth: 460)
     }
 
     @ViewBuilder
@@ -174,12 +176,20 @@ struct EditorView: View {
                 }
             }
         } label: {
-            if store.isExporting {
-                ProgressView()
-            } else {
-                Image(systemName: "square.and.arrow.up")
+            Group {
+                if store.isExporting {
+                    ProgressView()
+                } else {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 17, weight: .medium))
+                }
             }
+            .foregroundStyle(.primary)
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+            .glassEffect(.regular.interactive(), in: .circle)
         }
+        .tint(.primary)
         .accessibilityLabel("Export for Instagram")
         .accessibilityIdentifier("exportButton")
         #else
@@ -191,12 +201,19 @@ struct EditorView: View {
                 }
             }
         } label: {
-            if store.isExporting {
-                ProgressView().controlSize(.small)
-            } else {
-                Image(systemName: "square.and.arrow.up")
+            Group {
+                if store.isExporting {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 15, weight: .medium))
+                }
             }
+            .frame(width: 38, height: 38)
+            .contentShape(Circle())
+            .glassEffect(.regular.interactive(), in: .circle)
         }
+        .buttonStyle(.plain)
         .keyboardShortcut("e", modifiers: .command)
         .accessibilityLabel("Export 1080 by 1440 JPEG")
         .accessibilityIdentifier("exportButton")

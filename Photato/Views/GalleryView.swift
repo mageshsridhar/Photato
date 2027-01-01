@@ -1,34 +1,21 @@
 import PhotatoCore
 import PhotosUI
 import SwiftUI
-
-enum GalleryDisplayMode: String, CaseIterable, Identifiable {
-    case prints
-    case instagramGrid
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .prints: "Gallery"
-        case .instagramGrid: "IG 3:4 Grid"
-        }
-    }
-}
+import UniformTypeIdentifiers
 
 struct GalleryView: View {
     @Bindable var store: PhotatoStore
+    var onOpenNewPhoto: (Data) -> Void
+    var onOpenNewPhotoURL: (URL) -> Void
+    var onOpenSample: (SamplePhotoGenerator.Sample) -> Void
     var onSelectItem: (FramedPhoto) -> Void
-    var onDismiss: () -> Void
 
-    @State private var mode: GalleryDisplayMode = .prints
     @State private var pickerItem: PhotosPickerItem?
+    @State private var isShowingFileImporter = false
 
-    private let printsColumns = [
-        GridItem(.adaptive(minimum: 150, maximum: 220), spacing: 16)
+    private let columns = [
+        GridItem(.adaptive(minimum: 156, maximum: 220), spacing: 16)
     ]
-
-    private let igColumns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 3)
 
     var body: some View {
         Group {
@@ -36,52 +23,32 @@ struct GalleryView: View {
                 emptyGallery
             } else {
                 ScrollView {
-                    switch mode {
-                    case .prints:
-                        LazyVGrid(columns: printsColumns, spacing: 20) {
-                            ForEach(store.items) { item in
-                                printTile(item)
-                            }
+                    LazyVGrid(columns: columns, spacing: 20) {
+                        ForEach(store.items) { item in
+                            printTile(item)
                         }
-                        .padding(16)
-
-                    case .instagramGrid:
-                        VStack(spacing: 12) {
-                            Text("Instagram 3:4 Profile Preview")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .padding(.top, 8)
-
-                            LazyVGrid(columns: igColumns, spacing: 2) {
-                                ForEach(store.items) { item in
-                                    igTile(item)
-                                }
-                            }
-                            .frame(maxWidth: 480)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.bottom, 16)
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 28)
                 }
             }
         }
-        .navigationTitle("Gallery")
+        .navigationTitle("Photato")
         #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(.large)
         #endif
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                Picker("View Mode", selection: $mode) {
-                    ForEach(GalleryDisplayMode.allCases) { item in
-                        Text(item.label).tag(item)
-                    }
+            ToolbarItemGroup(placement: .primaryAction) {
+                #if os(macOS)
+                Button {
+                    isShowingFileImporter = true
+                } label: {
+                    Label("Open File", systemImage: "folder")
                 }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 220)
-                .accessibilityIdentifier("galleryModePicker")
-            }
+                .keyboardShortcut("o", modifiers: .command)
+                #endif
 
-            ToolbarItem(placement: .primaryAction) {
                 PhotosPicker(selection: $pickerItem, matching: .images, photoLibrary: .shared()) {
                     Image(systemName: "plus")
                 }
@@ -93,11 +60,23 @@ struct GalleryView: View {
             guard let newItem else { return }
             Task {
                 if let data = try? await newItem.loadTransferable(type: Data.self) {
-                    await store.importPhoto(data: data)
-                    onDismiss()
+                    onOpenNewPhoto(data)
                 }
                 pickerItem = nil
             }
+        }
+        .fileImporter(
+            isPresented: $isShowingFileImporter,
+            allowedContentTypes: [.image]
+        ) { result in
+            if case .success(let url) = result {
+                onOpenNewPhotoURL(url)
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let first = urls.first else { return false }
+            onOpenNewPhotoURL(first)
+            return true
         }
     }
 
@@ -149,46 +128,69 @@ struct GalleryView: View {
         .accessibilityHint("Opens this photograph in the editor.")
     }
 
-    private func igTile(_ item: FramedPhoto) -> some View {
-        Button {
-            onSelectItem(item)
-        } label: {
-            ThumbnailImageView(
-                url: store.galleryStore.thumbnailURL(for: item),
-                cacheKey: "\(item.id.uuidString)-\(item.updatedAt.timeIntervalSince1970)"
-            )
-        }
-        .buttonStyle(.plain)
-        .contextMenu {
-            Button {
-                onSelectItem(item)
-            } label: {
-                Label("Edit", systemImage: "slider.horizontal.3")
-            }
-
-            Button(role: .destructive) {
-                store.deleteItem(item)
-            } label: {
-                Label("Delete", systemImage: "trash")
-            }
-        }
-        .accessibilityLabel(tileAccessibilityLabel(item))
-    }
-
     private var emptyGallery: some View {
-        ContentUnavailableView {
-            Label("No Saved Photos", systemImage: "photo.stack")
-        } description: {
-            Text("Tap Save in the editor to build your non-destructive Photato gallery and preview your Instagram 3:4 grid.")
-        } actions: {
-            Button("Back to Editor", action: onDismiss)
+        VStack(spacing: 20) {
+            Image(systemName: "photo.artframe")
+                .font(.system(size: 46, weight: .ultraLight))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+
+            VStack(spacing: 6) {
+                Text("Frame a Photograph")
+                    .font(.title3.weight(.semibold))
+                Text("Reads EXIF automatically onto a clean 3:4 Instagram mat.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 280)
+            }
+
+            HStack(spacing: 12) {
+                PhotosPicker(selection: $pickerItem, matching: .images, photoLibrary: .shared()) {
+                    Label("Choose Photo", systemImage: "photo.on.rectangle")
+                        .fontWeight(.medium)
+                }
                 .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .accessibilityIdentifier("emptyChoosePhotoButton")
+
+                #if os(macOS)
+                Button {
+                    isShowingFileImporter = true
+                } label: {
+                    Label("Open File", systemImage: "folder")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                #endif
+            }
+
+            HStack(spacing: 16) {
+                Button("Camera Sample") {
+                    onOpenSample(.coastalDusk)
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("sampleCameraButton")
+
+                Button("iPhone Sample") {
+                    onOpenSample(.concreteLight)
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("samplePhoneButton")
+            }
+            .padding(.top, 4)
         }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func tileAccessibilityLabel(_ item: FramedPhoto) -> String {
-        let parts = [item.metadata.device, item.metadata.lens, item.mat.displayName + " mat"]
+        let parts = [item.metadata.device, item.metadata.lens]
             .filter { !$0.isEmpty }
-        return parts.joined(separator: ", ")
+        return parts.isEmpty ? "Framed photograph" : parts.joined(separator: ", ")
     }
 }

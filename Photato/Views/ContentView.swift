@@ -1,25 +1,33 @@
+import PhotatoCore
 import SwiftUI
 
 struct ContentView: View {
     @State private var store = PhotatoStore()
-    @State private var isShowingGallery = false
+    @State private var isShowingEditor = false
 
     var body: some View {
         NavigationStack {
-            EditorView(store: store) {
-                isShowingGallery = true
-            }
-            .navigationDestination(isPresented: $isShowingGallery) {
-                GalleryView(
-                    store: store,
-                    onSelectItem: { item in
-                        isShowingGallery = false
-                        Task { await store.openSavedItem(item) }
-                    },
-                    onDismiss: {
-                        isShowingGallery = false
-                    }
-                )
+            GalleryView(
+                store: store,
+                onOpenNewPhoto: { data in
+                    isShowingEditor = true
+                    Task { await store.importPhoto(data: data) }
+                },
+                onOpenNewPhotoURL: { url in
+                    isShowingEditor = true
+                    Task { await store.importPhoto(from: url) }
+                },
+                onOpenSample: { sample in
+                    isShowingEditor = true
+                    Task { await store.loadSample(sample) }
+                },
+                onSelectItem: { item in
+                    isShowingEditor = true
+                    Task { await store.openSavedItem(item) }
+                }
+            )
+            .navigationDestination(isPresented: $isShowingEditor) {
+                EditorView(store: store)
             }
         }
     }

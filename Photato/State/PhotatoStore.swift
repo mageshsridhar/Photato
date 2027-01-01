@@ -166,7 +166,7 @@ final class PhotatoStore {
             previewImage = loaded.previewImage
             metadata = item.metadata
             crop = item.crop
-            mat = item.mat
+            mat = .white
             shareFileURL = nil
         } catch {
             errorMessage = "Saved photo file could not be read."

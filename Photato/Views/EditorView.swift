@@ -68,12 +68,12 @@ struct EditorView: View {
                             .padding(.horizontal, usesInspectorSidebar ? 28 : 18)
                             .padding(.top, usesInspectorSidebar ? 10 : 4)
                             .padding(.bottom, usesInspectorSidebar && !store.isEditingPost ? 20 : 0)
-                            .id(store.activeItemID)
+                            .id(store.slideChangeToken)
                             .transition(slideTransition)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .clipped()
-                        .animation(PhotatoMotion.spring(reduceMotion: reduceMotion, expressive: true), value: store.activeItemID)
+                        .animation(PhotatoMotion.spring(reduceMotion: reduceMotion, expressive: true), value: store.slideChangeToken)
 
                         if store.isEditingPost {
                             postFilmstrip

@@ -114,6 +114,7 @@ final class PhotatoStore {
     var activePostID: UUID?
     var activePostName: String = ""
     var activePostPhotoIDs: [UUID] = []
+    var slideChangeToken: Int = 0
 
     var originalData: Data?
     var previewImage: CGImage?
@@ -363,10 +364,10 @@ final class PhotatoStore {
     func switchSlide(to itemID: UUID) async {
         guard itemID != activeItemID else { return }
         await persistActiveSlideSilently()
-        await loadSlideItem(id: itemID)
+        await loadSlideItem(id: itemID, animateSlide: true)
     }
 
-    private func loadSlideItem(id: UUID) async {
+    private func loadSlideItem(id: UUID, animateSlide: Bool = false) async {
         guard let item = items.first(where: { $0.id == id }) else { return }
         isLoadingPhoto = true
         errorMessage = nil
@@ -387,6 +388,9 @@ final class PhotatoStore {
             mat = .white
             didJustSave = false
             shareFileURL = nil
+            if animateSlide {
+                slideChangeToken += 1
+            }
         } catch {
             errorMessage = "Saved photo file could not be read."
         }

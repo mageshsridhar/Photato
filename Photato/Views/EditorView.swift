@@ -7,6 +7,7 @@ struct EditorView: View {
     @Bindable var store: PhotatoStore
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -16,7 +17,6 @@ struct EditorView: View {
     @State private var isShowingFileExporter = false
     @State private var isShowingFolderExporter = false
     @State private var exportDocument: ExportedJPEGDocument?
-    @State private var shutterFlashOpacity: Double = 0
     @State private var appendPickerItems: [PhotosPickerItem] = []
     @State private var isShowingRenamePostAlert = false
     @State private var renamePostDraft = ""
@@ -58,12 +58,6 @@ struct EditorView: View {
                                 mat: .white,
                                 crop: $store.crop
                             )
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                    .fill(Color.white)
-                                    .opacity(shutterFlashOpacity)
-                                    .allowsHitTesting(false)
-                            }
                             .frame(maxWidth: usesInspectorSidebar ? .infinity : 460, maxHeight: .infinity)
                             .padding(.horizontal, usesInspectorSidebar ? 28 : 18)
                             .padding(.top, usesInspectorSidebar ? 10 : 4)
@@ -122,18 +116,19 @@ struct EditorView: View {
         }
         .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.statusMessage)
         .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.isImportingBatch)
-        .sensoryFeedback(.success, trigger: store.saveFeedbackCount)
-        .onChange(of: store.saveFeedbackCount) { _, _ in
-            guard !reduceMotion else { return }
-            withAnimation(.easeOut(duration: PhotatoMotion.quick)) {
-                shutterFlashOpacity = 0.55
+        .onChange(of: store.crop) { _, _ in
+            store.scheduleAutoSave()
+        }
+        .onChange(of: store.metadata) { _, _ in
+            store.scheduleAutoSave()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                store.flushAutoSave()
             }
-            Task {
-                try? await Task.sleep(for: .milliseconds(75))
-                withAnimation(.easeOut(duration: PhotatoMotion.standard)) {
-                    shutterFlashOpacity = 0
-                }
-            }
+        }
+        .onDisappear {
+            store.flushAutoSave()
         }
         .onChange(of: appendPickerItems) { _, newItems in
             guard !newItems.isEmpty else { return }
@@ -466,26 +461,7 @@ struct EditorView: View {
                 Spacer(minLength: 8)
 
                 exportControl
-
-                if store.shouldShowSaveButton {
-                    Button {
-                        Task { await store.saveToGallery() }
-                    } label: {
-                        SaveActionLabel(didJustSave: store.showsSavedConfirmation, reduceMotion: reduceMotion)
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 18)
-                            .frame(minHeight: 44)
-                            .contentShape(Capsule())
-                            .glassEffect(.regular.tint(.accentColor).interactive(), in: .capsule)
-                            .glassEffectTransition(.materialize)
-                    }
-                    .buttonStyle(.plain)
-                    .keyboardShortcut("s", modifiers: .command)
-                    .accessibilityIdentifier("saveToGalleryButton")
-                    .transition(.opacity)
-                }
             }
-            .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.shouldShowSaveButton)
         }
         .frame(maxWidth: 460)
     }
@@ -707,6 +683,7 @@ private struct ExifInspectorView: View {
     private var sidebarActionFooter: some View {
         GlassEffectContainer(spacing: 0) {
             HStack(spacing: 10) {
+                Spacer(minLength: 0)
                 #if os(iOS)
                 Menu {
                     if store.isEditingPost && store.activePostItems.count > 1 {
@@ -810,65 +787,11 @@ private struct ExifInspectorView: View {
                     .accessibilityIdentifier("exportButton")
                 }
                 #endif
-
-                Button {
-                    Task { await store.saveToGallery() }
-                } label: {
-                    SaveActionLabel(didJustSave: store.showsSavedConfirmation, reduceMotion: reduceMotion)
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: sidebarActionButtonHeight)
-                        .contentShape(Capsule())
-                        .glassEffect(.regular.tint(.accentColor).interactive(), in: .capsule)
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut("s", modifiers: .command)
-                .accessibilityIdentifier("saveToGalleryButton")
-                .opacity(store.shouldShowSaveButton ? 1 : 0)
-                .scaleEffect(store.shouldShowSaveButton || reduceMotion ? 1 : 0.96)
-                .allowsHitTesting(store.shouldShowSaveButton)
-                .accessibilityHidden(!store.shouldShowSaveButton)
-                .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.shouldShowSaveButton)
             }
         }
         .padding(.horizontal, 16)
         .padding(.top, 12)
         .padding(.bottom, 16)
-    }
-
-    private var sidebarActionButtonHeight: CGFloat {
-        #if os(macOS)
-        38
-        #else
-        44
-        #endif
-    }
-}
-
-private struct SaveActionLabel: View {
-    let didJustSave: Bool
-    let reduceMotion: Bool
-
-    var body: some View {
-        ZStack {
-            Text("Save")
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-                .opacity(didJustSave ? 0 : 1)
-                .scaleEffect(didJustSave && !reduceMotion ? 0.88 : 1)
-
-            HStack(spacing: 5) {
-                Image(systemName: "checkmark")
-                    .font(.subheadline.weight(.bold))
-                Text("Saved")
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-            }
-            .opacity(didJustSave ? 1 : 0)
-            .scaleEffect(didJustSave || reduceMotion ? 1 : 0.88)
-        }
-        .fixedSize(horizontal: true, vertical: false)
-        .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: didJustSave)
     }
 }
 

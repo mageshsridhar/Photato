@@ -135,17 +135,11 @@ final class PhotatoStore {
     var posts: [PhotoPost] = []
     private(set) var galleryEntries: [GalleryEntry] = []
 
-    struct PendingSlideEdit: Equatable {
-        var metadata: PhotoMetadata
-        var crop: CropState
-    }
-
     var activeItemID: UUID?
     var activePostID: UUID?
     var activePostName: String = ""
     var activePostPhotoIDs: [UUID] = []
     var slideChangeToken: Int = 0
-    var pendingSlideEdits: [UUID: PendingSlideEdit] = [:]
 
     var originalData: Data?
     var previewImage: CGImage?
@@ -156,19 +150,16 @@ final class PhotatoStore {
 
     var isLoadingPhoto = false
     var isImportingBatch = false
-    var isSaving = false
     var importProgressMessage: String?
     var importProgressFraction: Double?
     var isExporting = false
-    var didJustSave = false
-    var saveLabelShowsSaved = false
-    var saveFeedbackCount = 0
     var statusMessage: String?
     var errorMessage: String?
     var shareFileURL: URL?
 
+    private var isSuppressingAutoSave = false
+    private var autoSaveTask: Task<Void, Never>?
     private var statusTask: Task<Void, Never>?
-    private var savedBadgeTask: Task<Void, Never>?
     private var pendingDiskTask: Task<Void, Never>?
 
     init(galleryStore: GalleryStore = GalleryStore(rootURL: GalleryStore.defaultRootURL())) {
@@ -196,26 +187,8 @@ final class PhotatoStore {
         return idx
     }
 
-    /// True if the active photo is unsaved or has changes relative to disk, or if any other slide in the post has unsaved edits.
-    var hasUnsavedChanges: Bool {
-        guard hasPhoto else { return false }
-        guard let activeItemID else { return true }
-        if activeSlideDiffersFromSaved(id: activeItemID) {
-            return true
-        }
-        return pendingSlideEdits.contains { id, _ in id != activeItemID }
-    }
-
-    var shouldShowSaveButton: Bool {
-        hasUnsavedChanges || didJustSave
-    }
-
-    var showsSavedConfirmation: Bool {
-        saveLabelShowsSaved && !hasUnsavedChanges
-    }
-
     private func activeSlideDiffersFromSaved(id: UUID) -> Bool {
-        guard let saved = items.first(where: { $0.id == id }) else { return true }
+        guard let saved = items.first(where: { $0.id == id }) else { return false }
         return metadata != saved.metadata || cropsDiffer(crop.clamped(), saved.crop.clamped())
     }
 
@@ -281,6 +254,7 @@ final class PhotatoStore {
     // MARK: - Single & Batch Import
 
     func importPhoto(data: Data) async {
+        flushAutoSave()
         isLoadingPhoto = true
         errorMessage = nil
         defer { isLoadingPhoto = false }
@@ -290,20 +264,54 @@ final class PhotatoStore {
             return
         }
 
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded())
+        let newItem = FramedPhoto(
+            createdAt: now,
+            updatedAt: now,
+            metadata: loaded.metadata,
+            crop: .identity,
+            mat: .white
+        )
+
+        isSuppressingAutoSave = true
         activePostID = nil
         activePostName = ""
         activePostPhotoIDs = []
-        pendingSlideEdits = [:]
-        activeItemID = nil
+        activeItemID = newItem.id
         originalData = loaded.originalData
         previewImage = loaded.previewImage
         activeAura = loaded.aura
         metadata = loaded.metadata
         crop = .identity
         mat = .white
-        didJustSave = false
-        saveLabelShowsSaved = false
         shareFileURL = nil
+        isSuppressingAutoSave = false
+
+        items.insert(newItem, at: 0)
+        rebuildGalleryEntries()
+
+        let storeRef = galleryStore
+        let preview = loaded.previewImage
+        let original = loaded.originalData
+        let meta = loaded.metadata
+        let initialCacheKey = "\(newItem.id.uuidString)-\(newItem.updatedAt.timeIntervalSince1970)"
+        enqueueDiskWrite {
+            let thumb = try? FrameRenderer.exportJPEG(
+                image: preview,
+                metadata: meta,
+                crop: .identity,
+                mat: .white,
+                spec: ExportSpec(pixelWidth: 420, pixelHeight: 560, jpegQuality: 0.85)
+            )
+            if let saved = try? storeRef.save(originalData: original, item: newItem, thumbnailData: thumb),
+               let thumb {
+                ThumbnailCache.shared.store(thumbnailData: thumb, forKey: initialCacheKey)
+                let savedKey = "\(saved.id.uuidString)-\(saved.updatedAt.timeIntervalSince1970)"
+                if savedKey != initialCacheKey {
+                    ThumbnailCache.shared.store(thumbnailData: thumb, forKey: savedKey)
+                }
+            }
+        }
     }
 
     func importPhoto(from url: URL) async {
@@ -384,7 +392,7 @@ final class PhotatoStore {
 
     func appendPhotosToActivePost(dataList: [Data]) async {
         guard let postID = activePostID, !dataList.isEmpty else { return }
-        stashActiveSlideEditIfDirty()
+        flushAutoSave()
         errorMessage = nil
         updateImportProgress(completed: 0, total: dataList.count, verb: "Adding")
         defer { finishImportProgress() }
@@ -431,18 +439,18 @@ final class PhotatoStore {
     // MARK: - Opening & Navigating Saved Prints & Posts
 
     func openSavedItem(_ item: FramedPhoto) async {
+        flushAutoSave()
         activePostID = nil
         activePostName = ""
         activePostPhotoIDs = []
-        pendingSlideEdits = [:]
         await loadSlideItem(id: item.id)
     }
 
     func openPost(_ post: PhotoPost) async {
+        flushAutoSave()
         activePostID = post.id
         activePostName = post.name
         activePostPhotoIDs = post.photoIDs
-        pendingSlideEdits = [:]
         if let firstID = post.photoIDs.first {
             await loadSlideItem(id: firstID)
         }
@@ -450,23 +458,94 @@ final class PhotatoStore {
 
     func switchSlide(to itemID: UUID) async {
         guard itemID != activeItemID else { return }
-        stashActiveSlideEditIfDirty()
+        flushAutoSave()
         await loadSlideItem(id: itemID, animateSlide: true)
     }
 
-    private func stashActiveSlideEditIfDirty() {
-        guard let activeItemID else { return }
-        if activeSlideDiffersFromSaved(id: activeItemID) {
-            pendingSlideEdits[activeItemID] = PendingSlideEdit(
-                metadata: metadata,
-                crop: crop.clamped()
-            )
-        } else {
-            pendingSlideEdits.removeValue(forKey: activeItemID)
+    /// Debounces silent auto-save when the user pans, zooms, or edits EXIF so gestures never stall.
+    func scheduleAutoSave() {
+        guard !isSuppressingAutoSave, let activeItemID, activeSlideDiffersFromSaved(id: activeItemID) else {
+            return
+        }
+        autoSaveTask?.cancel()
+        autoSaveTask = Task {
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            persistActiveSlideIfDirty()
+        }
+    }
+
+    /// Immediately commits any pending edit to memory and dispatches thumbnail + disk persistence off the main actor.
+    func flushAutoSave() {
+        autoSaveTask?.cancel()
+        autoSaveTask = nil
+        persistActiveSlideIfDirty()
+    }
+
+    private func persistActiveSlideIfDirty() {
+        guard let activeItemID,
+              activeSlideDiffersFromSaved(id: activeItemID),
+              let idx = items.firstIndex(where: { $0.id == activeItemID }) else {
+            return
+        }
+
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded())
+        var updatedItem = items[idx]
+        let clampedCrop = crop.clamped()
+        updatedItem.metadata = metadata
+        updatedItem.crop = clampedCrop
+        updatedItem.mat = .white
+        updatedItem.updatedAt = now
+        items[idx] = updatedItem
+        items.sort { $0.updatedAt > $1.updatedAt }
+
+        if let postIdx = posts.firstIndex(where: { $0.photoIDs.contains(activeItemID) }) {
+            posts[postIdx].updatedAt = now
+            posts.sort { $0.updatedAt > $1.updatedAt }
+        }
+        rebuildGalleryEntries()
+
+        let storeRef = galleryStore
+        let preview = previewImage
+        let original = originalData
+        let snapshot = updatedItem
+        let optimisticKey = "\(snapshot.id.uuidString)-\(snapshot.updatedAt.timeIntervalSince1970)"
+        enqueueDiskWrite {
+            let thumb: Data?
+            if let preview {
+                thumb = try? FrameRenderer.exportJPEG(
+                    image: preview,
+                    metadata: snapshot.metadata,
+                    crop: snapshot.crop,
+                    mat: .white,
+                    spec: ExportSpec(pixelWidth: 420, pixelHeight: 560, jpegQuality: 0.85)
+                )
+            } else if let original,
+                      let source = ImageLoader.loadOrientedCGImage(from: original, maxPixelSize: 1200) {
+                thumb = try? FrameRenderer.exportJPEG(
+                    image: source,
+                    metadata: snapshot.metadata,
+                    crop: snapshot.crop,
+                    mat: .white,
+                    spec: ExportSpec(pixelWidth: 420, pixelHeight: 560, jpegQuality: 0.85)
+                )
+            } else {
+                thumb = nil
+            }
+
+            if let persisted = try? storeRef.update(item: snapshot, thumbnailData: thumb),
+               let thumb {
+                ThumbnailCache.shared.store(thumbnailData: thumb, forKey: optimisticKey)
+                let persistedKey = "\(persisted.id.uuidString)-\(persisted.updatedAt.timeIntervalSince1970)"
+                if persistedKey != optimisticKey {
+                    ThumbnailCache.shared.store(thumbnailData: thumb, forKey: persistedKey)
+                }
+            }
         }
     }
 
     private func loadSlideItem(id: UUID, animateSlide: Bool = false) async {
+        await flushDiskWrites()
         guard let item = items.first(where: { $0.id == id }) else { return }
         isLoadingPhoto = true
         errorMessage = nil
@@ -478,131 +557,24 @@ final class PhotatoStore {
             return
         }
 
-        let pending = pendingSlideEdits.removeValue(forKey: item.id)
-        activeItemID = item.id
+        // Re-fetch latest in-memory metadata/crop in case an auto-save updated it while decoding
+        let latest = items.first(where: { $0.id == id }) ?? item
+        isSuppressingAutoSave = true
+        activeItemID = latest.id
         originalData = loaded.originalData
         previewImage = loaded.previewImage
         activeAura = loaded.aura
-        metadata = pending?.metadata ?? item.metadata
-        crop = pending?.crop ?? item.crop
+        metadata = latest.metadata
+        crop = latest.crop
         mat = .white
-        didJustSave = false
-        saveLabelShowsSaved = false
         shareFileURL = nil
+        isSuppressingAutoSave = false
         if animateSlide {
             slideChangeToken += 1
         }
     }
 
-    // MARK: - Saving & Post Management
-
-    func saveToGallery() async {
-        guard let originalData, !isSaving else { return }
-        isSaving = true
-        defer { isSaving = false }
-
-        await flushDiskWrites()
-
-        let storeRef = galleryStore
-        let currentItemID = activeItemID
-        let currentMetadata = metadata
-        let currentCrop = crop.clamped()
-        let activeDirty = currentItemID.map { activeSlideDiffersFromSaved(id: $0) } ?? true
-        let activeSnapshot = currentItemID.flatMap { id in items.first(where: { $0.id == id }) }
-        let dirtyOthers: [(FramedPhoto, PendingSlideEdit)] = pendingSlideEdits.compactMap { slideID, edit in
-            guard let existing = items.first(where: { $0.id == slideID }) else { return nil }
-            return (existing, edit)
-        }
-
-        do {
-            // Render thumbnails off main actor (reusing already-decoded previewImage for the active slide)
-            var activeThumb: Data?
-            if activeDirty {
-                if let currentPreview = previewImage {
-                    activeThumb = await PhotoWork.renderThumbnail(
-                        previewImage: currentPreview,
-                        metadata: currentMetadata,
-                        crop: currentCrop,
-                        mat: .white
-                    )
-                } else {
-                    activeThumb = await PhotoWork.renderThumbnail(
-                        originalData: originalData,
-                        metadata: currentMetadata,
-                        crop: currentCrop,
-                        mat: .white
-                    )
-                }
-            }
-
-            var otherRendered: [(FramedPhoto, PendingSlideEdit, Data?)] = []
-            for (existing, edit) in dirtyOthers {
-                let origURL = storeRef.originalURL(for: existing)
-                guard let orig = await Task.detached(priority: .userInitiated, operation: {
-                    try? Data(contentsOf: origURL)
-                }).value else { continue }
-                let thumb = await PhotoWork.renderThumbnail(
-                    originalData: orig,
-                    metadata: edit.metadata,
-                    crop: edit.crop,
-                    mat: .white
-                )
-                otherRendered.append((existing, edit, thumb))
-            }
-
-            // Persist all changes and reload catalog off main actor
-            let (savedActiveID, updatedCatalog) = try await Task.detached(priority: .userInitiated) {
-                var resolvedActiveID = currentItemID
-                if var existing = activeSnapshot {
-                    if activeDirty {
-                        existing.metadata = currentMetadata
-                        existing.crop = currentCrop
-                        existing.mat = .white
-                        let updated = try storeRef.update(item: existing, thumbnailData: activeThumb)
-                        if let activeThumb {
-                            ThumbnailCache.shared.store(
-                                thumbnailData: activeThumb,
-                                forKey: "\(updated.id.uuidString)-\(updated.updatedAt.timeIntervalSince1970)"
-                            )
-                        }
-                    }
-                } else {
-                    let newItem = FramedPhoto(metadata: currentMetadata, crop: currentCrop, mat: .white)
-                    let saved = try storeRef.save(originalData: originalData, item: newItem, thumbnailData: activeThumb)
-                    resolvedActiveID = saved.id
-                    if let activeThumb {
-                        ThumbnailCache.shared.store(
-                            thumbnailData: activeThumb,
-                            forKey: "\(saved.id.uuidString)-\(saved.updatedAt.timeIntervalSince1970)"
-                        )
-                    }
-                }
-
-                for (var existing, edit, thumb) in otherRendered {
-                    existing.metadata = edit.metadata
-                    existing.crop = edit.crop.clamped()
-                    existing.mat = .white
-                    let updated = try storeRef.update(item: existing, thumbnailData: thumb)
-                    if let thumb {
-                        ThumbnailCache.shared.store(
-                            thumbnailData: thumb,
-                            forKey: "\(updated.id.uuidString)-\(updated.updatedAt.timeIntervalSince1970)"
-                        )
-                    }
-                }
-
-                let catalog = try storeRef.loadCatalog()
-                return (resolvedActiveID, catalog)
-            }.value
-
-            activeItemID = savedActiveID
-            pendingSlideEdits.removeAll()
-            applyCatalog(updatedCatalog)
-            triggerSavedCelebration()
-        } catch {
-            errorMessage = "Could not save to gallery."
-        }
-    }
+    // MARK: - Post Management
 
     @discardableResult
     func createPostFromSelection(name: String, photoIDs: [UUID]) -> PhotoPost? {
@@ -679,7 +651,12 @@ final class PhotatoStore {
 
     func removeSlideFromActivePost(id: UUID) async {
         guard let postID = activePostID else { return }
-        pendingSlideEdits.removeValue(forKey: id)
+        if activeItemID != id {
+            flushAutoSave()
+        } else {
+            autoSaveTask?.cancel()
+            autoSaveTask = nil
+        }
         var remaining = activePostPhotoIDs
         remaining.removeAll { $0 == id }
         let storeRef = galleryStore
@@ -689,7 +666,6 @@ final class PhotatoStore {
             activePostID = nil
             activePostName = ""
             activePostPhotoIDs = []
-            pendingSlideEdits = [:]
             rebuildGalleryEntries()
             enqueueDiskWrite {
                 try? storeRef.ungroupPost(id: postID)
@@ -718,7 +694,6 @@ final class PhotatoStore {
             activePostID = nil
             activePostName = ""
             activePostPhotoIDs = []
-            pendingSlideEdits = [:]
         }
         rebuildGalleryEntries()
 
@@ -734,10 +709,10 @@ final class PhotatoStore {
         posts.removeAll { $0.id == post.id }
         items.removeAll { photoIDSet.contains($0.id) }
         if activePostID == post.id {
+            autoSaveTask?.cancel()
             activePostID = nil
             activePostName = ""
             activePostPhotoIDs = []
-            pendingSlideEdits = [:]
             activeItemID = nil
         }
         rebuildGalleryEntries()
@@ -755,8 +730,8 @@ final class PhotatoStore {
             posts[idx].photoIDs.removeAll { $0 == item.id }
         }
         posts.removeAll { $0.photoIDs.isEmpty }
-        pendingSlideEdits.removeValue(forKey: item.id)
         if activeItemID == item.id {
+            autoSaveTask?.cancel()
             activeItemID = nil
         }
         rebuildGalleryEntries()
@@ -782,16 +757,14 @@ final class PhotatoStore {
         posts.removeAll { $0.photoIDs.isEmpty }
 
         if let activePostID, idSet.contains(activePostID) {
+            autoSaveTask?.cancel()
             self.activePostID = nil
             activePostName = ""
             activePostPhotoIDs = []
-            pendingSlideEdits = [:]
             activeItemID = nil
         }
-        for id in idSet {
-            pendingSlideEdits.removeValue(forKey: id)
-        }
         if let activeItemID, idSet.contains(activeItemID) || postPhotoIDs.contains(activeItemID) {
+            autoSaveTask?.cancel()
             self.activeItemID = nil
         }
         rebuildGalleryEntries()
@@ -849,6 +822,8 @@ final class PhotatoStore {
     }
 
     func renderActivePostJPEGs() async -> [Data] {
+        flushAutoSave()
+        await flushDiskWrites()
         let postItems = activePostItems
         guard !postItems.isEmpty else { return [] }
 
@@ -857,19 +832,12 @@ final class PhotatoStore {
 
         var exports: [Data] = []
         for item in postItems {
-            guard let orig = try? galleryStore.originalData(for: item) else { continue }
-            let resolvedMeta: PhotoMetadata
-            let resolvedCrop: CropState
-            if item.id == activeItemID {
-                resolvedMeta = metadata
-                resolvedCrop = crop.clamped()
-            } else if let pending = pendingSlideEdits[item.id] {
-                resolvedMeta = pending.metadata
-                resolvedCrop = pending.crop.clamped()
-            } else {
-                resolvedMeta = item.metadata
-                resolvedCrop = item.crop.clamped()
-            }
+            let origURL = galleryStore.originalURL(for: item)
+            guard let orig = await Task.detached(priority: .userInitiated, operation: {
+                try? Data(contentsOf: origURL)
+            }).value else { continue }
+            let resolvedMeta = item.id == activeItemID ? metadata : item.metadata
+            let resolvedCrop = (item.id == activeItemID ? crop : item.crop).clamped()
             if let jpeg = try? await PhotoWork.renderExportJPEG(
                 originalData: orig,
                 metadata: resolvedMeta,
@@ -960,22 +928,6 @@ final class PhotatoStore {
             try? await Task.sleep(for: .seconds(2.2))
             if !Task.isCancelled {
                 statusMessage = nil
-            }
-        }
-    }
-
-    private func triggerSavedCelebration() {
-        saveFeedbackCount += 1
-        savedBadgeTask?.cancel()
-        saveLabelShowsSaved = true
-        didJustSave = true
-        savedBadgeTask = Task {
-            try? await Task.sleep(for: .seconds(1.6))
-            guard !Task.isCancelled else { return }
-            didJustSave = false
-            try? await Task.sleep(for: .milliseconds(450))
-            if !Task.isCancelled && !didJustSave && !hasUnsavedChanges {
-                saveLabelShowsSaved = false
             }
         }
     }

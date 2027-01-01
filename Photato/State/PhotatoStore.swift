@@ -136,6 +136,7 @@ final class PhotatoStore {
     var importProgressFraction: Double?
     var isExporting = false
     var didJustSave = false
+    var saveLabelShowsSaved = false
     var saveFeedbackCount = 0
     var statusMessage: String?
     var errorMessage: String?
@@ -184,7 +185,7 @@ final class PhotatoStore {
     }
 
     var showsSavedConfirmation: Bool {
-        didJustSave && !hasUnsavedChanges
+        saveLabelShowsSaved && !hasUnsavedChanges
     }
 
     private func activeSlideDiffersFromSaved(id: UUID) -> Bool {
@@ -258,6 +259,7 @@ final class PhotatoStore {
         crop = .identity
         mat = .white
         didJustSave = false
+        saveLabelShowsSaved = false
         shareFileURL = nil
     }
 
@@ -438,6 +440,7 @@ final class PhotatoStore {
             crop = pending?.crop ?? item.crop
             mat = .white
             didJustSave = false
+            saveLabelShowsSaved = false
             shareFileURL = nil
             if animateSlide {
                 slideChangeToken += 1
@@ -785,11 +788,15 @@ final class PhotatoStore {
     private func triggerSavedCelebration() {
         saveFeedbackCount += 1
         savedBadgeTask?.cancel()
+        saveLabelShowsSaved = true
         didJustSave = true
         savedBadgeTask = Task {
             try? await Task.sleep(for: .seconds(1.6))
-            if !Task.isCancelled {
-                didJustSave = false
+            guard !Task.isCancelled else { return }
+            didJustSave = false
+            try? await Task.sleep(for: .milliseconds(450))
+            if !Task.isCancelled && !didJustSave && !hasUnsavedChanges {
+                saveLabelShowsSaved = false
             }
         }
     }

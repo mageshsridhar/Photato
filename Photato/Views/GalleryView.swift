@@ -84,23 +84,42 @@ struct GalleryView: View {
         GridItem(.adaptive(minimum: 156, maximum: 220), spacing: 18)
     ]
 
+    private var isGalleryEmpty: Bool {
+        store.galleryEntries.isEmpty
+    }
+
+    private var galleryEntryIDs: [UUID] {
+        store.galleryEntries.map(\.id)
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             galleryBackground
 
-            if store.galleryEntries.isEmpty {
+            if isGalleryEmpty {
                 emptyGallery
+                    .transition(.opacity.combined(with: reduceMotion ? .identity : .scale(scale: 0.94)))
+                    .zIndex(0)
             } else {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 20) {
                         ForEach(store.galleryEntries) { entry in
                             entryTile(entry)
+                                .transition(
+                                    .asymmetric(
+                                        insertion: .opacity.combined(with: reduceMotion ? .identity : .scale(scale: 0.92)),
+                                        removal: .opacity.combined(with: reduceMotion ? .identity : .scale(scale: 0.86))
+                                    )
+                                )
                         }
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 12)
                     .padding(.bottom, isSelecting ? 88 : 32)
+                    .animation(PhotatoMotion.spring(reduceMotion: reduceMotion, expressive: true), value: galleryEntryIDs)
                 }
+                .transition(.opacity.combined(with: reduceMotion ? .identity : .scale(scale: 0.97)))
+                .zIndex(1)
             }
 
             if isSelecting {
@@ -108,6 +127,7 @@ struct GalleryView: View {
                     .padding(.horizontal, 20)
                     .padding(.bottom, 12)
                     .transition(.opacity.combined(with: reduceMotion ? .identity : .move(edge: .bottom)))
+                    .zIndex(2)
             }
 
             if store.isImportingBatch {
@@ -116,8 +136,10 @@ struct GalleryView: View {
                     fraction: store.importProgressFraction
                 )
                 .transition(.opacity)
+                .zIndex(3)
             }
         }
+        .animation(PhotatoMotion.spring(reduceMotion: reduceMotion, expressive: true), value: isGalleryEmpty)
         .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: isSelecting)
         .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.isImportingBatch)
         #if os(iOS)
@@ -279,14 +301,16 @@ struct GalleryView: View {
     }
 
     private func executeDelete(_ target: PendingGalleryDelete) {
-        switch target {
-        case .single(let item):
-            store.deleteItem(item)
-        case .post(let post, _):
-            store.deletePost(post)
-        case .selection(let entryIDs, _):
-            store.deleteEntries(ids: entryIDs)
-            exitSelectionMode()
+        withAnimation(PhotatoMotion.spring(reduceMotion: reduceMotion, expressive: true)) {
+            switch target {
+            case .single(let item):
+                store.deleteItem(item)
+            case .post(let post, _):
+                store.deletePost(post)
+            case .selection(let entryIDs, _):
+                store.deleteEntries(ids: entryIDs)
+                exitSelectionMode()
+            }
         }
     }
 
@@ -314,7 +338,10 @@ struct GalleryView: View {
             let ids = pendingGroupPhotoIDs
             pendingGroupPhotoIDs = []
             exitSelectionMode()
-            if let post = store.createPostFromSelection(name: name, photoIDs: ids) {
+            let createdPost = withAnimation(PhotatoMotion.spring(reduceMotion: reduceMotion, expressive: true)) {
+                store.createPostFromSelection(name: name, photoIDs: ids)
+            }
+            if let post = createdPost {
                 onSelectPost(post)
             }
         }
@@ -384,17 +411,17 @@ struct GalleryView: View {
         ZStack {
             (colorScheme == .dark ? Color(white: 0.055) : Color(red: 0.968, green: 0.965, blue: 0.958))
 
-            if store.galleryEntries.isEmpty {
-                RadialGradient(
-                    colors: [
-                        Color(red: 0.84, green: 0.72, blue: 0.60).opacity(colorScheme == .dark ? 0.16 : 0.22),
-                        .clear
-                    ],
-                    center: UnitPoint(x: 0.5, y: 0.42),
-                    startRadius: 20,
-                    endRadius: 340
-                )
-            }
+            RadialGradient(
+                colors: [
+                    Color(red: 0.84, green: 0.72, blue: 0.60).opacity(colorScheme == .dark ? 0.16 : 0.22),
+                    .clear
+                ],
+                center: UnitPoint(x: 0.5, y: 0.42),
+                startRadius: 20,
+                endRadius: 340
+            )
+            .opacity(isGalleryEmpty ? 1 : 0)
+            .animation(PhotatoMotion.spring(reduceMotion: reduceMotion, expressive: true), value: isGalleryEmpty)
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
@@ -432,8 +459,11 @@ struct GalleryView: View {
                 if isSelecting {
                     selectionBadge(order: selectionOrder)
                         .padding(10)
+                        .transition(.opacity.combined(with: reduceMotion ? .identity : .scale(scale: 0.75)))
                 }
             }
+            .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: isSelecting)
+            .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: selectionOrder)
         }
         .buttonStyle(TactilePrintButtonStyle(reduceMotion: reduceMotion))
         .contextMenu {
@@ -451,7 +481,9 @@ struct GalleryView: View {
             }
 
             Button {
-                store.ungroupPost(post)
+                withAnimation(PhotatoMotion.spring(reduceMotion: reduceMotion, expressive: true)) {
+                    store.ungroupPost(post)
+                }
             } label: {
                 Label("Ungroup Photos", systemImage: "rectangle.grid.2x2")
             }
@@ -494,8 +526,11 @@ struct GalleryView: View {
                 if isSelecting {
                     selectionBadge(order: selectionOrder)
                         .padding(10)
+                        .transition(.opacity.combined(with: reduceMotion ? .identity : .scale(scale: 0.75)))
                 }
             }
+            .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: isSelecting)
+            .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: selectionOrder)
         }
         .buttonStyle(TactilePrintButtonStyle(reduceMotion: reduceMotion))
         .contextMenu {
@@ -594,6 +629,7 @@ struct GalleryView: View {
                         .rotationEffect(.degrees(emptyStackSettled ? (isHoveringEmptyStack ? 0 : -1.2) : 0))
                         .offset(y: emptyStackSettled ? (isHoveringEmptyStack ? -6 : 0) : -14)
                         .scaleEffect(isHoveringEmptyStack ? 1.02 : 1.0)
+                        .animation(PhotatoMotion.spring(reduceMotion: reduceMotion, expressive: true), value: emptyStackSettled)
                 }
                 .frame(width: 224, height: 298)
                 .animation(PhotatoMotion.spring(reduceMotion: reduceMotion, expressive: true), value: isHoveringEmptyStack)
@@ -626,8 +662,16 @@ struct GalleryView: View {
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear {
-            emptyStackSettled = true
+        .task {
+            emptyStackSettled = false
+            try? await Task.sleep(for: .milliseconds(60))
+            if !Task.isCancelled {
+                emptyStackSettled = true
+            }
+        }
+        .onDisappear {
+            emptyStackSettled = false
+            isHoveringEmptyStack = false
         }
     }
 

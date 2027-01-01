@@ -426,7 +426,7 @@ struct EditorView: View {
 
     /// Bottom thumb-reachable Liquid Glass bar on iPhone (compact width): EXIF (+ optional Reset) left, Share + Save right.
     private var bottomActionBar: some View {
-        GlassEffectContainer(spacing: 12) {
+        GlassEffectContainer(spacing: 0) {
             HStack(spacing: 10) {
                 HStack(spacing: 12) {
                     Button {
@@ -474,14 +474,17 @@ struct EditorView: View {
                         Task { await store.saveToGallery() }
                     } label: {
                         SaveActionLabel(didJustSave: store.showsSavedConfirmation, reduceMotion: reduceMotion)
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 30)
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 18)
+                            .frame(minHeight: 44)
+                            .contentShape(Capsule())
+                            .glassEffect(.regular.tint(.accentColor).interactive(), in: .capsule)
+                            .glassEffectTransition(.materialize)
                     }
-                    .buttonStyle(.glassProminent)
-                    .buttonBorderShape(.capsule)
+                    .buttonStyle(.plain)
                     .keyboardShortcut("s", modifiers: .command)
                     .accessibilityIdentifier("saveToGalleryButton")
-                    .transition(.opacity.combined(with: reduceMotion ? .identity : .scale(scale: 0.92)))
+                    .transition(.opacity)
                 }
             }
             .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.shouldShowSaveButton)
@@ -704,7 +707,7 @@ private struct ExifInspectorView: View {
     }
 
     private var sidebarActionFooter: some View {
-        GlassEffectContainer(spacing: 10) {
+        GlassEffectContainer(spacing: 0) {
             HStack(spacing: 10) {
                 #if os(iOS)
                 Menu {
@@ -810,45 +813,37 @@ private struct ExifInspectorView: View {
                 }
                 #endif
 
-                if store.shouldShowSaveButton {
-                    #if os(macOS)
-                    Button {
-                        Task { await store.saveToGallery() }
-                    } label: {
-                        SaveActionLabel(didJustSave: store.showsSavedConfirmation, reduceMotion: reduceMotion)
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 38)
-                            .contentShape(Capsule())
-                            .glassEffect(.regular.tint(.accentColor).interactive(), in: .capsule)
-                    }
-                    .buttonStyle(.plain)
-                    .keyboardShortcut("s", modifiers: .command)
-                    .accessibilityIdentifier("saveToGalleryButton")
-                    .transition(.opacity.combined(with: reduceMotion ? .identity : .scale(scale: 0.92)))
-                    #else
-                    Button {
-                        Task { await store.saveToGallery() }
-                    } label: {
-                        SaveActionLabel(didJustSave: store.showsSavedConfirmation, reduceMotion: reduceMotion)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 32)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .buttonBorderShape(.capsule)
-                    .keyboardShortcut("s", modifiers: .command)
-                    .accessibilityIdentifier("saveToGalleryButton")
-                    .transition(.opacity.combined(with: reduceMotion ? .identity : .scale(scale: 0.92)))
-                    #endif
-                } else {
-                    Spacer(minLength: 0)
+                Button {
+                    Task { await store.saveToGallery() }
+                } label: {
+                    SaveActionLabel(didJustSave: store.showsSavedConfirmation, reduceMotion: reduceMotion)
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: sidebarActionButtonHeight)
+                        .contentShape(Capsule())
+                        .glassEffect(.regular.tint(.accentColor).interactive(), in: .capsule)
                 }
+                .buttonStyle(.plain)
+                .keyboardShortcut("s", modifiers: .command)
+                .accessibilityIdentifier("saveToGalleryButton")
+                .opacity(store.shouldShowSaveButton ? 1 : 0)
+                .scaleEffect(store.shouldShowSaveButton || reduceMotion ? 1 : 0.96)
+                .allowsHitTesting(store.shouldShowSaveButton)
+                .accessibilityHidden(!store.shouldShowSaveButton)
+                .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.shouldShowSaveButton)
             }
-            .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.shouldShowSaveButton)
         }
         .padding(.horizontal, 16)
         .padding(.top, 12)
         .padding(.bottom, 16)
+    }
+
+    private var sidebarActionButtonHeight: CGFloat {
+        #if os(macOS)
+        38
+        #else
+        44
+        #endif
     }
 }
 

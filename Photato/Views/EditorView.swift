@@ -469,18 +469,22 @@ struct EditorView: View {
 
                 exportControl
 
-                Button {
-                    Task { await store.saveToGallery() }
-                } label: {
-                    SaveActionLabel(didJustSave: store.didJustSave, reduceMotion: reduceMotion)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 30)
+                if store.shouldShowSaveButton {
+                    Button {
+                        Task { await store.saveToGallery() }
+                    } label: {
+                        SaveActionLabel(didJustSave: store.showsSavedConfirmation, reduceMotion: reduceMotion)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 30)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .buttonBorderShape(.capsule)
+                    .keyboardShortcut("s", modifiers: .command)
+                    .accessibilityIdentifier("saveToGalleryButton")
+                    .transition(.opacity.combined(with: reduceMotion ? .identity : .scale(scale: 0.92)))
                 }
-                .buttonStyle(.glassProminent)
-                .buttonBorderShape(.capsule)
-                .keyboardShortcut("s", modifiers: .command)
-                .accessibilityIdentifier("saveToGalleryButton")
             }
+            .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.shouldShowSaveButton)
         }
         .frame(maxWidth: 460)
     }
@@ -806,34 +810,41 @@ private struct ExifInspectorView: View {
                 }
                 #endif
 
-                #if os(macOS)
-                Button {
-                    Task { await store.saveToGallery() }
-                } label: {
-                    SaveActionLabel(didJustSave: store.didJustSave, reduceMotion: reduceMotion)
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 38)
-                        .contentShape(Capsule())
-                        .glassEffect(.regular.tint(.accentColor).interactive(), in: .capsule)
+                if store.shouldShowSaveButton {
+                    #if os(macOS)
+                    Button {
+                        Task { await store.saveToGallery() }
+                    } label: {
+                        SaveActionLabel(didJustSave: store.showsSavedConfirmation, reduceMotion: reduceMotion)
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 38)
+                            .contentShape(Capsule())
+                            .glassEffect(.regular.tint(.accentColor).interactive(), in: .capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut("s", modifiers: .command)
+                    .accessibilityIdentifier("saveToGalleryButton")
+                    .transition(.opacity.combined(with: reduceMotion ? .identity : .scale(scale: 0.92)))
+                    #else
+                    Button {
+                        Task { await store.saveToGallery() }
+                    } label: {
+                        SaveActionLabel(didJustSave: store.showsSavedConfirmation, reduceMotion: reduceMotion)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 32)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .buttonBorderShape(.capsule)
+                    .keyboardShortcut("s", modifiers: .command)
+                    .accessibilityIdentifier("saveToGalleryButton")
+                    .transition(.opacity.combined(with: reduceMotion ? .identity : .scale(scale: 0.92)))
+                    #endif
+                } else {
+                    Spacer(minLength: 0)
                 }
-                .buttonStyle(.plain)
-                .keyboardShortcut("s", modifiers: .command)
-                .accessibilityIdentifier("saveToGalleryButton")
-                #else
-                Button {
-                    Task { await store.saveToGallery() }
-                } label: {
-                    SaveActionLabel(didJustSave: store.didJustSave, reduceMotion: reduceMotion)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 32)
-                }
-                .buttonStyle(.glassProminent)
-                .buttonBorderShape(.capsule)
-                .keyboardShortcut("s", modifiers: .command)
-                .accessibilityIdentifier("saveToGalleryButton")
-                #endif
             }
+            .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.shouldShowSaveButton)
         }
         .padding(.horizontal, 16)
         .padding(.top, 12)

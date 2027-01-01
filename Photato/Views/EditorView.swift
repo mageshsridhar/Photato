@@ -371,7 +371,7 @@ private struct ExifInspectorView: View {
     }
 
     private var sidebarActionFooter: some View {
-        VStack(spacing: 10) {
+        HStack(spacing: 10) {
             #if os(iOS)
             Menu {
                 Button {
@@ -416,16 +416,17 @@ private struct ExifInspectorView: View {
                     if store.isExporting {
                         ProgressView().controlSize(.small)
                     } else {
-                        Label("Export JPEG", systemImage: "square.and.arrow.up")
+                        Label("Export", systemImage: "square.and.arrow.up")
                             .font(.subheadline.weight(.medium))
                     }
                 }
                 .frame(maxWidth: .infinity)
-                .frame(height: 36)
+                .frame(height: 32)
             }
             .buttonStyle(.glass)
             .buttonBorderShape(.capsule)
             .keyboardShortcut("e", modifiers: .command)
+            .accessibilityLabel("Export 1080 by 1440 JPEG")
             .accessibilityIdentifier("exportButton")
             #endif
 

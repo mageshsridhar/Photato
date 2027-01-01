@@ -54,7 +54,7 @@ struct RibbonPreviewView: View {
             .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
             .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
             .shadow(color: .black.opacity(0.16), radius: 18, y: 10)
-            .animation(reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.24, extraBounce: 0), value: mat)
+            .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: mat)
         }
         .aspectRatio(3.0 / 4.0, contentMode: .fit)
         .accessibilityElement(children: .ignore)
@@ -83,7 +83,7 @@ struct RibbonPreviewView: View {
                 .stroke(.white.opacity(0.45), lineWidth: 0.75)
                 .overlay(Rectangle().stroke(.white.opacity(0.55), lineWidth: 1))
                 .opacity(isInteracting ? 1 : 0)
-                .animation(.easeOut(duration: 0.16), value: isInteracting)
+                .animation(.easeOut(duration: PhotatoMotion.quick), value: isInteracting)
         }
         .frame(width: layout.photoRect.width, height: layout.photoRect.height)
         .clipped()

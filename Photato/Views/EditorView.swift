@@ -15,6 +15,7 @@ struct EditorView: View {
     @State private var isShowingInspector = true
     @State private var isShowingFileExporter = false
     @State private var exportDocument: ExportedJPEGDocument?
+    @State private var shutterFlashOpacity: Double = 0
 
     private var usesInspectorSidebar: Bool {
         #if os(macOS)
@@ -26,6 +27,9 @@ struct EditorView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
+            AmbientPhotoAuraBackground(palette: store.activeAura)
+                .animation(PhotatoMotion.spring(reduceMotion: reduceMotion, expressive: true), value: store.activeAura)
+
             VStack(spacing: usesInspectorSidebar ? 0 : 16) {
                 if store.isLoadingPhoto {
                     loadingSkeleton
@@ -36,6 +40,12 @@ struct EditorView: View {
                         mat: .white,
                         crop: $store.crop
                     )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(Color.white)
+                            .opacity(shutterFlashOpacity)
+                            .allowsHitTesting(false)
+                    }
                     .frame(maxWidth: usesInspectorSidebar ? .infinity : 460, maxHeight: .infinity)
                     .padding(.horizontal, usesInspectorSidebar ? 28 : 18)
                     .padding(.top, usesInspectorSidebar ? 12 : 6)
@@ -56,7 +66,20 @@ struct EditorView: View {
                     .transition(.opacity.combined(with: reduceMotion ? .identity : .move(edge: .bottom)))
             }
         }
-        .animation(reduceMotion ? .easeOut(duration: 0.14) : .snappy(duration: 0.24, extraBounce: 0), value: store.statusMessage)
+        .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.statusMessage)
+        .sensoryFeedback(.success, trigger: store.saveFeedbackCount)
+        .onChange(of: store.saveFeedbackCount) { _, _ in
+            guard !reduceMotion else { return }
+            withAnimation(.easeOut(duration: PhotatoMotion.quick)) {
+                shutterFlashOpacity = 0.55
+            }
+            Task {
+                try? await Task.sleep(for: .milliseconds(75))
+                withAnimation(.easeOut(duration: PhotatoMotion.standard)) {
+                    shutterFlashOpacity = 0
+                }
+            }
+        }
         .onAppear {
             store.mat = .white
         }
@@ -176,13 +199,22 @@ struct EditorView: View {
                 Button {
                     Task { await store.saveToGallery() }
                 } label: {
-                    Text("Save")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 30)
+                    HStack(spacing: 5) {
+                        if store.didJustSave {
+                            Image(systemName: "checkmark")
+                                .font(.subheadline.weight(.bold))
+                        }
+                        Text(store.didJustSave ? "Saved" : "Save")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 30)
+                    .contentTransition(.interpolate)
                 }
                 .buttonStyle(.glassProminent)
+                .tint(store.didJustSave ? .green : .accentColor)
                 .buttonBorderShape(.capsule)
+                .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.didJustSave)
                 .keyboardShortcut("s", modifiers: .command)
                 .accessibilityIdentifier("saveToGalleryButton")
             }
@@ -439,13 +471,22 @@ private struct ExifInspectorView: View {
             Button {
                 Task { await store.saveToGallery() }
             } label: {
-                Text("Save")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 32)
+                HStack(spacing: 5) {
+                    if store.didJustSave {
+                        Image(systemName: "checkmark")
+                            .font(.subheadline.weight(.bold))
+                    }
+                    Text(store.didJustSave ? "Saved" : "Save")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 32)
+                .contentTransition(.interpolate)
             }
             .buttonStyle(.glassProminent)
+            .tint(store.didJustSave ? .green : .accentColor)
             .buttonBorderShape(.capsule)
+            .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.didJustSave)
             .keyboardShortcut("s", modifiers: .command)
             .accessibilityIdentifier("saveToGalleryButton")
         }

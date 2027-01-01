@@ -20,6 +20,7 @@ struct EditorView: View {
     @State private var appendPickerItems: [PhotosPickerItem] = []
     @State private var isShowingRenamePostAlert = false
     @State private var renamePostDraft = ""
+    @State private var pendingDeleteSlide: FramedPhoto?
 
     private var usesInspectorSidebar: Bool {
         #if os(macOS)
@@ -107,11 +108,14 @@ struct EditorView: View {
         .onAppear {
             store.mat = .white
         }
-        .navigationTitle("")
-        #if os(iOS)
+        .navigationTitle(store.isEditingPost ? (store.activePostName.isEmpty ? "Untitled Post" : store.activePostName) : "")
+        #if os(macOS)
+        .navigationSubtitle(store.isEditingPost ? "\(store.activeSlideIndex + 1) of \(store.activePostPhotoIDs.count)" : "")
+        #else
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
+            #if os(iOS)
             if store.isEditingPost {
                 ToolbarItem(placement: .principal) {
                     Button {
@@ -121,20 +125,19 @@ struct EditorView: View {
                         HStack(spacing: 6) {
                             Text(store.activePostName.isEmpty ? "Untitled Post" : store.activePostName)
                                 .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
                                 .lineLimit(1)
                             Text("\(store.activeSlideIndex + 1)/\(store.activePostPhotoIDs.count)")
                                 .font(.caption.weight(.medium).monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .glassEffect(.regular.interactive(), in: .capsule)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("\(store.activePostName), slide \(store.activeSlideIndex + 1) of \(store.activePostPhotoIDs.count)")
                     .accessibilityHint("Tap to rename this post.")
                 }
             }
+            #endif
 
             if usesInspectorSidebar && store.hasPhoto {
                 ToolbarItem(placement: .primaryAction) {
@@ -212,6 +215,29 @@ struct EditorView: View {
             }
             Button("Cancel", role: .cancel) {}
         }
+        .confirmationDialog(
+            "Delete Photo?",
+            isPresented: Binding(
+                get: { pendingDeleteSlide != nil },
+                set: { if !$0 { pendingDeleteSlide = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let slide = pendingDeleteSlide {
+                Button("Delete Photo", role: .destructive) {
+                    Task {
+                        await store.removeSlideFromActivePost(id: slide.id)
+                        store.deleteItem(slide)
+                    }
+                    pendingDeleteSlide = nil
+                }
+                Button("Cancel", role: .cancel) {
+                    pendingDeleteSlide = nil
+                }
+            }
+        } message: {
+            Text("This removes the photo from your Photato gallery. Your original in Photos is untouched.")
+        }
         .alert("Couldn't Complete Action", isPresented: Binding(
             get: { store.errorMessage != nil },
             set: { if !$0 { store.errorMessage = nil } }
@@ -274,10 +300,16 @@ struct EditorView: View {
 
                         Divider()
 
-                        Button(role: .destructive) {
+                        Button {
                             Task { await store.removeSlideFromActivePost(id: item.id) }
                         } label: {
                             Label("Remove from Post", systemImage: "minus.circle")
+                        }
+
+                        Button(role: .destructive) {
+                            pendingDeleteSlide = item
+                        } label: {
+                            Label("Delete Photo", systemImage: "trash")
                         }
                     }
                     .accessibilityLabel("Slide \(index + 1) of \(store.activePostItems.count)")
@@ -524,6 +556,23 @@ private struct ExifInspectorView: View {
 
     var body: some View {
         Form {
+            if store.isEditingPost, let postID = store.activePostID {
+                Section("Post") {
+                    LabeledContent("Name") {
+                        TextField(
+                            "Post Name",
+                            text: Binding(
+                                get: { store.activePostName },
+                                set: { store.renamePost(id: postID, name: $0) }
+                            ),
+                            prompt: Text("Untitled Post")
+                        )
+                        .labelsHidden()
+                        .multilineTextAlignment(.trailing)
+                    }
+                }
+            }
+
             ExifFormFields(metadata: $store.metadata)
 
             #if os(macOS)
@@ -645,11 +694,14 @@ private struct ExifInspectorView: View {
                         }
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(height: 32)
+                    .frame(height: 36)
+                    .contentShape(Capsule())
+                    .glassEffect(.regular.interactive(), in: .capsule)
                 }
-                .menuStyle(.button)
-                .buttonStyle(.glass)
-                .buttonBorderShape(.capsule)
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .tint(.primary)
+                .accessibilityLabel("Export Post")
                 .accessibilityIdentifier("exportButton")
             } else {
                 Button {
@@ -664,16 +716,41 @@ private struct ExifInspectorView: View {
                         }
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(height: 32)
+                    .frame(height: 36)
+                    .contentShape(Capsule())
+                    .glassEffect(.regular.interactive(), in: .capsule)
                 }
-                .buttonStyle(.glass)
-                .buttonBorderShape(.capsule)
+                .buttonStyle(.plain)
                 .keyboardShortcut("e", modifiers: .command)
                 .accessibilityLabel("Export 1080 by 1440 JPEG")
                 .accessibilityIdentifier("exportButton")
             }
             #endif
 
+            #if os(macOS)
+            Button {
+                Task { await store.saveToGallery() }
+            } label: {
+                HStack(spacing: 5) {
+                    if store.didJustSave {
+                        Image(systemName: "checkmark")
+                            .font(.subheadline.weight(.bold))
+                    }
+                    Text(store.didJustSave ? "Saved" : "Save")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 36)
+                .contentShape(Capsule())
+                .glassEffect(.regular.tint(store.didJustSave ? .green : .accentColor).interactive(), in: .capsule)
+                .contentTransition(.interpolate)
+            }
+            .buttonStyle(.plain)
+            .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.didJustSave)
+            .keyboardShortcut("s", modifiers: .command)
+            .accessibilityIdentifier("saveToGalleryButton")
+            #else
             Button {
                 Task { await store.saveToGallery() }
             } label: {
@@ -695,6 +772,7 @@ private struct ExifInspectorView: View {
             .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.didJustSave)
             .keyboardShortcut("s", modifiers: .command)
             .accessibilityIdentifier("saveToGalleryButton")
+            #endif
         }
         .padding(.horizontal, 16)
         .padding(.top, 12)

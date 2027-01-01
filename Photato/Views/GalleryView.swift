@@ -3,6 +3,50 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
+private enum PendingGalleryDelete: Identifiable {
+    case single(FramedPhoto)
+    case post(PhotoPost, Int)
+    case selection(entryIDs: [UUID], photoCount: Int)
+
+    var id: String {
+        switch self {
+        case .single(let item): "single-\(item.id.uuidString)"
+        case .post(let post, _): "post-\(post.id.uuidString)"
+        case .selection(let ids, _): "selection-\(ids.count)"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .single:
+            return "Delete Photo?"
+        case .post(let post, _):
+            let display = post.name.isEmpty ? "Untitled Post" : post.name
+            return "Delete “\(display)”?"
+        case .selection(_, let photoCount):
+            return photoCount == 1 ? "Delete 1 Photo?" : "Delete \(photoCount) Photos?"
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .single:
+            return "This removes the photo from your Photato gallery. Your original in Photos is untouched."
+        case .post(_, let count):
+            return "This removes this post and its \(count) \(count == 1 ? "photo" : "photos") from your Photato gallery. Your originals in Photos are untouched."
+        case .selection(_, let count):
+            return "This removes \(count == 1 ? "this photo" : "these \(count) photos") from your Photato gallery. Your originals in Photos are untouched."
+        }
+    }
+
+    var confirmButtonTitle: String {
+        switch self {
+        case .post: "Delete Post"
+        case .single, .selection: "Delete"
+        }
+    }
+}
+
 struct GalleryView: View {
     @Bindable var store: PhotatoStore
     let heroNamespace: Namespace.ID
@@ -29,9 +73,12 @@ struct GalleryView: View {
     @State private var renamingPost: PhotoPost?
     @State private var renameText = ""
 
-    // Selection mode for grouping existing ungrouped prints
-    @State private var isSelectingToGroup = false
-    @State private var selectedPhotoIDs: [UUID] = []
+    // Multi-selection mode (group into post OR batch delete)
+    @State private var isSelecting = false
+    @State private var selectedEntryIDs: [UUID] = []
+
+    // Mandatory delete confirmation state
+    @State private var pendingDelete: PendingGalleryDelete?
 
     private let columns = [
         GridItem(.adaptive(minimum: 156, maximum: 220), spacing: 18)
@@ -52,12 +99,12 @@ struct GalleryView: View {
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 12)
-                    .padding(.bottom, isSelectingToGroup ? 88 : 32)
+                    .padding(.bottom, isSelecting ? 88 : 32)
                 }
             }
 
-            if isSelectingToGroup {
-                selectionGroupBar
+            if isSelecting {
+                selectionActionBar
                     .padding(.horizontal, 20)
                     .padding(.bottom, 12)
                     .transition(.opacity.combined(with: reduceMotion ? .identity : .move(edge: .bottom)))
@@ -69,7 +116,7 @@ struct GalleryView: View {
                     .transition(.opacity)
             }
         }
-        .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: isSelectingToGroup)
+        .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: isSelecting)
         .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.isImportingBatch)
         .navigationTitle("Photato")
         #if os(iOS)
@@ -77,17 +124,17 @@ struct GalleryView: View {
         #endif
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                if isSelectingToGroup {
-                    Button("Cancel") {
+                if isSelecting {
+                    Button("Done") {
                         exitSelectionMode()
                     }
                 } else {
-                    if store.ungroupedItems.count >= 2 {
+                    if !store.galleryEntries.isEmpty {
                         Button("Select") {
-                            isSelectingToGroup = true
-                            selectedPhotoIDs = []
+                            isSelecting = true
+                            selectedEntryIDs = []
                         }
-                        .accessibilityIdentifier("selectToGroupButton")
+                        .accessibilityIdentifier("selectGalleryButton")
                     }
 
                     #if os(macOS)
@@ -174,6 +221,40 @@ struct GalleryView: View {
                 renamingPost = nil
             }
         }
+        .confirmationDialog(
+            pendingDelete?.title ?? "Delete?",
+            isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { if !$0 { pendingDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let target = pendingDelete {
+                Button(target.confirmButtonTitle, role: .destructive) {
+                    executeDelete(target)
+                    pendingDelete = nil
+                }
+                Button("Cancel", role: .cancel) {
+                    pendingDelete = nil
+                }
+            }
+        } message: {
+            if let target = pendingDelete {
+                Text(target.message)
+            }
+        }
+    }
+
+    private func executeDelete(_ target: PendingGalleryDelete) {
+        switch target {
+        case .single(let item):
+            store.deleteItem(item)
+        case .post(let post, _):
+            store.deletePost(post)
+        case .selection(let entryIDs, _):
+            store.deleteEntries(ids: entryIDs)
+            exitSelectionMode()
+        }
     }
 
     private func handleImportedData(_ dataList: [Data]) {
@@ -207,29 +288,43 @@ struct GalleryView: View {
     }
 
     private func exitSelectionMode() {
-        isSelectingToGroup = false
-        selectedPhotoIDs = []
+        isSelecting = false
+        selectedEntryIDs = []
     }
 
     private func toggleSelection(for id: UUID) {
-        if let idx = selectedPhotoIDs.firstIndex(of: id) {
-            selectedPhotoIDs.remove(at: idx)
+        if let idx = selectedEntryIDs.firstIndex(of: id) {
+            selectedEntryIDs.remove(at: idx)
         } else {
-            selectedPhotoIDs.append(id)
+            selectedEntryIDs.append(id)
         }
     }
 
-    private var selectionGroupBar: some View {
-        HStack(spacing: 12) {
-            Text(selectedPhotoIDs.isEmpty ? "Tap photos to group" : "\(selectedPhotoIDs.count) selected")
-                .font(.subheadline.weight(.medium).monospacedDigit())
-                .foregroundStyle(.secondary)
+    private var selectedPhotoCount: Int {
+        store.expandedPhotoIDs(forEntryIDs: selectedEntryIDs).count
+    }
+
+    private var selectionActionBar: some View {
+        HStack(spacing: 10) {
+            Button(role: .destructive) {
+                pendingDelete = .selection(entryIDs: selectedEntryIDs, photoCount: selectedPhotoCount)
+            } label: {
+                Label(
+                    selectedPhotoCount > 0 ? "Delete (\(selectedPhotoCount))" : "Delete",
+                    systemImage: "trash"
+                )
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(selectedEntryIDs.isEmpty ? Color.secondary : Color.red)
+            }
+            .buttonStyle(.plain)
+            .disabled(selectedEntryIDs.isEmpty)
+            .accessibilityIdentifier("batchDeleteButton")
 
             Spacer(minLength: 8)
 
             Button {
                 pendingImportData = []
-                pendingGroupPhotoIDs = selectedPhotoIDs
+                pendingGroupPhotoIDs = store.expandedPhotoIDs(forEntryIDs: selectedEntryIDs)
                 draftPostName = ""
                 isShowingNewPostAlert = true
             } label: {
@@ -240,13 +335,13 @@ struct GalleryView: View {
             }
             .buttonStyle(.glassProminent)
             .buttonBorderShape(.capsule)
-            .disabled(selectedPhotoIDs.isEmpty)
+            .disabled(selectedEntryIDs.isEmpty)
             .accessibilityIdentifier("confirmGroupIntoPostButton")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .glassEffect(.regular, in: .capsule)
-        .frame(maxWidth: 420)
+        .frame(maxWidth: 440)
     }
 
     private var importingBadge: some View {
@@ -292,21 +387,30 @@ struct GalleryView: View {
 
     @ViewBuilder
     private func postTile(post: PhotoPost, photos: [FramedPhoto]) -> some View {
+        let selectionOrder = selectedEntryIDs.firstIndex(of: post.id).map { $0 + 1 }
+
         let card = Button {
-            if !isSelectingToGroup {
+            if isSelecting {
+                toggleSelection(for: post.id)
+            } else {
                 onSelectPost(post)
             }
         } label: {
-            GalleryPostStackCard(
-                post: post,
-                photos: photos,
-                galleryStore: store.galleryStore,
-                reduceMotion: reduceMotion
-            )
-            .opacity(isSelectingToGroup ? 0.42 : 1.0)
+            ZStack(alignment: .topLeading) {
+                GalleryPostStackCard(
+                    post: post,
+                    photos: photos,
+                    galleryStore: store.galleryStore,
+                    reduceMotion: reduceMotion
+                )
+
+                if isSelecting {
+                    selectionBadge(order: selectionOrder)
+                        .padding(10)
+                }
+            }
         }
         .buttonStyle(TactilePrintButtonStyle(reduceMotion: reduceMotion))
-        .disabled(isSelectingToGroup)
         .contextMenu {
             Button {
                 onSelectPost(post)
@@ -330,13 +434,13 @@ struct GalleryView: View {
             Divider()
 
             Button(role: .destructive) {
-                store.deletePost(post)
+                pendingDelete = .post(post, photos.count)
             } label: {
                 Label("Delete Post", systemImage: "trash")
             }
         }
         .accessibilityLabel("\(post.name), post with \(photos.count) \(photos.count == 1 ? "photo" : "photos")")
-        .accessibilityHint("Opens this post in the editor.")
+        .accessibilityHint(isSelecting ? "Selects this post." : "Opens this post in the editor.")
 
         #if os(iOS)
         card.matchedTransitionSource(id: post.id, in: heroNamespace)
@@ -347,22 +451,22 @@ struct GalleryView: View {
 
     @ViewBuilder
     private func singlePrintTile(_ item: FramedPhoto) -> some View {
-        let selectionOrder = selectedPhotoIDs.firstIndex(of: item.id).map { $0 + 1 }
+        let selectionOrder = selectedEntryIDs.firstIndex(of: item.id).map { $0 + 1 }
 
         let button = Button {
-            if isSelectingToGroup {
+            if isSelecting {
                 toggleSelection(for: item.id)
             } else {
                 onSelectItem(item)
             }
         } label: {
-            ZStack(alignment: .topTrailing) {
+            ZStack(alignment: .topLeading) {
                 GalleryPrintCard(
                     url: store.galleryStore.thumbnailURL(for: item),
                     cacheKey: "\(item.id.uuidString)-\(item.updatedAt.timeIntervalSince1970)"
                 )
 
-                if isSelectingToGroup {
+                if isSelecting {
                     selectionBadge(order: selectionOrder)
                         .padding(10)
                 }
@@ -386,13 +490,13 @@ struct GalleryView: View {
             }
 
             Button(role: .destructive) {
-                store.deleteItem(item)
+                pendingDelete = .single(item)
             } label: {
                 Label("Delete", systemImage: "trash")
             }
         }
         .accessibilityLabel(tileAccessibilityLabel(item))
-        .accessibilityHint(isSelectingToGroup ? "Selects this photo for grouping." : "Opens this photograph in the editor.")
+        .accessibilityHint(isSelecting ? "Selects this photo." : "Opens this photograph in the editor.")
 
         #if os(iOS)
         button.matchedTransitionSource(id: item.id, in: heroNamespace)

@@ -505,6 +505,42 @@ final class PhotatoStore {
         reloadGallery()
     }
 
+    func deleteEntries(ids: [UUID]) {
+        let idSet = Set(ids)
+        for post in posts where idSet.contains(post.id) {
+            try? galleryStore.deletePost(id: post.id)
+            if activePostID == post.id {
+                activePostID = nil
+                activePostName = ""
+                activePostPhotoIDs = []
+                activeItemID = nil
+            }
+        }
+        for item in items where idSet.contains(item.id) {
+            try? galleryStore.delete(id: item.id)
+            if activeItemID == item.id {
+                activeItemID = nil
+            }
+        }
+        reloadGallery()
+    }
+
+    /// Expands a selection of gallery entry IDs (single prints and/or posts) into an ordered list of photo IDs.
+    func expandedPhotoIDs(forEntryIDs entryIDs: [UUID]) -> [UUID] {
+        var result: [UUID] = []
+        var seen = Set<UUID>()
+        for id in entryIDs {
+            if let post = posts.first(where: { $0.id == id }) {
+                for photoID in post.photoIDs where seen.insert(photoID).inserted {
+                    result.append(photoID)
+                }
+            } else if items.contains(where: { $0.id == id }), seen.insert(id).inserted {
+                result.append(id)
+            }
+        }
+        return result
+    }
+
     // MARK: - Single & Carousel Export
 
     func prepareExportJPEG() async -> Data? {

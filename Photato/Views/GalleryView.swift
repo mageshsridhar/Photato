@@ -135,6 +135,7 @@ struct GalleryView: View {
                     .fixedSize()
                     .accessibilityAddTraits(.isHeader)
             }
+            .sharedBackgroundVisibility(.hidden)
             #endif
 
             ToolbarItemGroup(placement: .primaryAction) {

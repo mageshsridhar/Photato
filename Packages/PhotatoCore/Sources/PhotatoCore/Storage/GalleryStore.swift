@@ -2,6 +2,7 @@ import Foundation
 
 public enum GalleryStoreError: Error, Equatable, Sendable {
     case itemNotFound(UUID)
+    case postNotFound(UUID)
 }
 
 /// Local non-destructive gallery persistence backed by versioned JSON + original/thumbnail files.
@@ -30,15 +31,31 @@ public struct GalleryStore: Sendable {
         thumbnailsDirectory.appendingPathComponent(item.thumbnailFilename)
     }
 
-    public func loadItems() throws -> [FramedPhoto] {
+    public func loadCatalog() throws -> GalleryCatalog {
         guard FileManager.default.fileExists(atPath: catalogURL.path) else {
-            return []
+            return GalleryCatalog()
         }
         let data = try Data(contentsOf: catalogURL)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .secondsSince1970
         let envelope = try decoder.decode(GalleryEnvelope.self, from: data)
-        return envelope.items.sorted { $0.updatedAt > $1.updatedAt }
+
+        let items = envelope.items.sorted { $0.updatedAt > $1.updatedAt }
+        let validIDs = Set(items.map(\.id))
+        let posts = envelope.posts
+            .map { post in
+                var cleaned = post
+                cleaned.photoIDs = post.photoIDs.filter { validIDs.contains($0) }
+                return cleaned
+            }
+            .filter { !$0.photoIDs.isEmpty }
+            .sorted { $0.updatedAt > $1.updatedAt }
+
+        return GalleryCatalog(items: items, posts: posts)
+    }
+
+    public func loadItems() throws -> [FramedPhoto] {
+        try loadCatalog().items
     }
 
     @discardableResult
@@ -57,13 +74,13 @@ public struct GalleryStore: Sendable {
             try thumbnailData.write(to: thumbnailURL(for: item), options: .atomic)
         }
 
-        var items = try loadItems()
+        var catalog = try loadCatalog()
         var persisted = item
         persisted.crop = item.crop.clamped()
-        persisted.updatedAt = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded())
-        items.removeAll { $0.id == persisted.id }
-        items.insert(persisted, at: 0)
-        try writeCatalog(items)
+        persisted.updatedAt = normalizedNow()
+        catalog.items.removeAll { $0.id == persisted.id }
+        catalog.items.insert(persisted, at: 0)
+        try writeCatalog(catalog)
         return persisted
     }
 
@@ -73,8 +90,8 @@ public struct GalleryStore: Sendable {
         thumbnailData: Data?
     ) throws -> FramedPhoto {
         try ensureDirectories()
-        var items = try loadItems()
-        guard let index = items.firstIndex(where: { $0.id == item.id }) else {
+        var catalog = try loadCatalog()
+        guard let index = catalog.items.firstIndex(where: { $0.id == item.id }) else {
             throw GalleryStoreError.itemNotFound(item.id)
         }
 
@@ -84,31 +101,133 @@ public struct GalleryStore: Sendable {
 
         var updated = item
         updated.crop = item.crop.clamped()
-        updated.updatedAt = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded())
-        items[index] = updated
-        items.sort { $0.updatedAt > $1.updatedAt }
-        try writeCatalog(items)
+        updated.updatedAt = normalizedNow()
+        catalog.items[index] = updated
+        catalog.items.sort { $0.updatedAt > $1.updatedAt }
+
+        if let postIdx = catalog.posts.firstIndex(where: { $0.photoIDs.contains(item.id) }) {
+            catalog.posts[postIdx].updatedAt = updated.updatedAt
+            catalog.posts.sort { $0.updatedAt > $1.updatedAt }
+        }
+
+        try writeCatalog(catalog)
         return updated
     }
 
     public func delete(id: UUID) throws {
-        var items = try loadItems()
-        guard let existing = items.first(where: { $0.id == id }) else { return }
+        var catalog = try loadCatalog()
+        guard let existing = catalog.items.first(where: { $0.id == id }) else { return }
 
-        items.removeAll { $0.id == id }
-        try writeCatalog(items)
-
-        let fm = FileManager.default
-        if fm.fileExists(atPath: originalURL(for: existing).path) {
-            try? fm.removeItem(at: originalURL(for: existing))
+        catalog.items.removeAll { $0.id == id }
+        for idx in catalog.posts.indices {
+            catalog.posts[idx].photoIDs.removeAll { $0 == id }
         }
-        if fm.fileExists(atPath: thumbnailURL(for: existing).path) {
-            try? fm.removeItem(at: thumbnailURL(for: existing))
+        catalog.posts.removeAll { $0.photoIDs.isEmpty }
+        try writeCatalog(catalog)
+        removeFiles(for: existing)
+    }
+
+    // MARK: - Post Groups
+
+    @discardableResult
+    public func createPost(name: String, photoIDs: [UUID]) throws -> PhotoPost {
+        try ensureDirectories()
+        var catalog = try loadCatalog()
+        let validIDs = Set(catalog.items.map(\.id))
+        let deduped = deduplicated(photoIDs.filter { validIDs.contains($0) })
+
+        // Ensure each photo belongs to at most one post
+        let claimed = Set(deduped)
+        for idx in catalog.posts.indices {
+            catalog.posts[idx].photoIDs.removeAll { claimed.contains($0) }
+        }
+        catalog.posts.removeAll { $0.photoIDs.isEmpty }
+
+        let now = normalizedNow()
+        let post = PhotoPost(name: name, createdAt: now, updatedAt: now, photoIDs: deduped)
+        catalog.posts.insert(post, at: 0)
+        try writeCatalog(catalog)
+        return post
+    }
+
+    @discardableResult
+    public func renamePost(id: UUID, name: String) throws -> PhotoPost {
+        var catalog = try loadCatalog()
+        guard let idx = catalog.posts.firstIndex(where: { $0.id == id }) else {
+            throw GalleryStoreError.postNotFound(id)
+        }
+        catalog.posts[idx].name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        catalog.posts[idx].updatedAt = normalizedNow()
+        let updated = catalog.posts[idx]
+        catalog.posts.sort { $0.updatedAt > $1.updatedAt }
+        try writeCatalog(catalog)
+        return updated
+    }
+
+    @discardableResult
+    public func updatePostPhotos(id: UUID, photoIDs: [UUID]) throws -> PhotoPost {
+        var catalog = try loadCatalog()
+        guard let idx = catalog.posts.firstIndex(where: { $0.id == id }) else {
+            throw GalleryStoreError.postNotFound(id)
+        }
+        let validIDs = Set(catalog.items.map(\.id))
+        let cleaned = deduplicated(photoIDs.filter { validIDs.contains($0) })
+        let claimed = Set(cleaned)
+
+        for other in catalog.posts.indices where catalog.posts[other].id != id {
+            catalog.posts[other].photoIDs.removeAll { claimed.contains($0) }
+        }
+        catalog.posts[idx].photoIDs = cleaned
+        catalog.posts[idx].updatedAt = normalizedNow()
+        let updated = catalog.posts[idx]
+        catalog.posts.removeAll { $0.photoIDs.isEmpty }
+        catalog.posts.sort { $0.updatedAt > $1.updatedAt }
+        try writeCatalog(catalog)
+        return updated
+    }
+
+    public func ungroupPost(id: UUID) throws {
+        var catalog = try loadCatalog()
+        catalog.posts.removeAll { $0.id == id }
+        try writeCatalog(catalog)
+    }
+
+    public func deletePost(id: UUID) throws {
+        var catalog = try loadCatalog()
+        guard let post = catalog.posts.first(where: { $0.id == id }) else { return }
+
+        let targetIDs = Set(post.photoIDs)
+        let removedItems = catalog.items.filter { targetIDs.contains($0.id) }
+        catalog.items.removeAll { targetIDs.contains($0.id) }
+        catalog.posts.removeAll { $0.id == id }
+        try writeCatalog(catalog)
+
+        for item in removedItems {
+            removeFiles(for: item)
         }
     }
 
     public func originalData(for item: FramedPhoto) throws -> Data {
         try Data(contentsOf: originalURL(for: item))
+    }
+
+    private func normalizedNow() -> Date {
+        Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded())
+    }
+
+    private func deduplicated(_ ids: [UUID]) -> [UUID] {
+        var seen = Set<UUID>()
+        return ids.filter { seen.insert($0).inserted }
+    }
+
+    private func removeFiles(for item: FramedPhoto) {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: originalURL(for: item).path) {
+            try? fm.removeItem(at: originalURL(for: item))
+        }
+        if fm.fileExists(atPath: thumbnailURL(for: item).path) {
+            try? fm.removeItem(at: thumbnailURL(for: item))
+        }
     }
 
     private func ensureDirectories() throws {
@@ -118,11 +237,11 @@ public struct GalleryStore: Sendable {
         try fm.createDirectory(at: thumbnailsDirectory, withIntermediateDirectories: true)
     }
 
-    private func writeCatalog(_ items: [FramedPhoto]) throws {
+    private func writeCatalog(_ catalog: GalleryCatalog) throws {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .secondsSince1970
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(GalleryEnvelope(items: items))
+        let data = try encoder.encode(GalleryEnvelope(items: catalog.items, posts: catalog.posts))
         try data.write(to: catalogURL, options: .atomic)
     }
 }

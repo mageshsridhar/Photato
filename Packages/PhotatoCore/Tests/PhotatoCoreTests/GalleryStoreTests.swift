@@ -121,11 +121,85 @@ struct GalleryStoreTests {
         try Data(legacyJSON.utf8).write(to: catalogURL)
 
         let store = GalleryStore(rootURL: dir)
-        let items = try store.loadItems()
-        #expect(items.count == 1)
-        #expect(items.first?.metadata.device == "Leica Q3")
-        #expect(items.first?.metadata.deviceKindOverride == nil)
-        #expect(items.first?.metadata.resolvedDeviceKind == .camera)
-        #expect(items.first?.mat == .dark)
+        let catalog = try store.loadCatalog()
+        #expect(catalog.items.count == 1)
+        #expect(catalog.posts.isEmpty)
+        #expect(catalog.items.first?.metadata.device == "Leica Q3")
+        #expect(catalog.items.first?.metadata.deviceKindOverride == nil)
+        #expect(catalog.items.first?.metadata.resolvedDeviceKind == .camera)
+        #expect(catalog.items.first?.mat == .dark)
+    }
+
+    @Test func `creates, renames, reorders, and reloads named photo posts`() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = GalleryStore(rootURL: dir)
+        let p1 = try store.save(originalData: Data("1".utf8), item: FramedPhoto(metadata: PhotoMetadata(device: "Sony A7 IV", lens: "35mm", aperture: "", shutterSpeed: "", iso: "")), thumbnailData: Data("t1".utf8))
+        let p2 = try store.save(originalData: Data("2".utf8), item: FramedPhoto(metadata: PhotoMetadata(device: "Sony A7 IV", lens: "50mm", aperture: "", shutterSpeed: "", iso: "")), thumbnailData: Data("t2".utf8))
+        let p3 = try store.save(originalData: Data("3".utf8), item: FramedPhoto(metadata: PhotoMetadata(device: "Sony A7 IV", lens: "85mm", aperture: "", shutterSpeed: "", iso: "")), thumbnailData: Data("t3".utf8))
+
+        let post = try store.createPost(name: "  Coastal Dusk  ", photoIDs: [p1.id, p2.id])
+        #expect(post.name == "Coastal Dusk")
+        #expect(post.photoIDs == [p1.id, p2.id])
+
+        let renamed = try store.renamePost(id: post.id, name: "Big Sur Roll")
+        #expect(renamed.name == "Big Sur Roll")
+
+        let reordered = try store.updatePostPhotos(id: post.id, photoIDs: [p2.id, p3.id, p1.id])
+        #expect(reordered.photoIDs == [p2.id, p3.id, p1.id])
+
+        let reloaded = try store.loadCatalog()
+        #expect(reloaded.posts.count == 1)
+        #expect(reloaded.posts.first?.name == "Big Sur Roll")
+        #expect(reloaded.posts.first?.photoIDs == [p2.id, p3.id, p1.id])
+    }
+
+    @Test func `ungrouping preserves photos while deleting a post removes its photos and files`() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = GalleryStore(rootURL: dir)
+        let p1 = try store.save(originalData: Data("1".utf8), item: FramedPhoto(metadata: .empty), thumbnailData: Data("t1".utf8))
+        let p2 = try store.save(originalData: Data("2".utf8), item: FramedPhoto(metadata: .empty), thumbnailData: Data("t2".utf8))
+        let p3 = try store.save(originalData: Data("3".utf8), item: FramedPhoto(metadata: .empty), thumbnailData: Data("t3".utf8))
+
+        let postA = try store.createPost(name: "Keep Photos", photoIDs: [p1.id, p2.id])
+        try store.ungroupPost(id: postA.id)
+
+        let afterUngroup = try store.loadCatalog()
+        #expect(afterUngroup.posts.isEmpty)
+        #expect(afterUngroup.items.count == 3)
+
+        let postB = try store.createPost(name: "Delete All", photoIDs: [p1.id, p2.id])
+        try store.deletePost(id: postB.id)
+
+        let afterDelete = try store.loadCatalog()
+        #expect(afterDelete.posts.isEmpty)
+        #expect(afterDelete.items.map(\.id) == [p3.id])
+        #expect(!FileManager.default.fileExists(atPath: store.originalURL(for: p1).path))
+        #expect(!FileManager.default.fileExists(atPath: store.originalURL(for: p2).path))
+        #expect(FileManager.default.fileExists(atPath: store.originalURL(for: p3).path))
+    }
+
+    @Test func `deleting a photo removes it from its post and cleans up empty posts`() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = GalleryStore(rootURL: dir)
+        let p1 = try store.save(originalData: Data("1".utf8), item: FramedPhoto(metadata: .empty), thumbnailData: nil)
+        let p2 = try store.save(originalData: Data("2".utf8), item: FramedPhoto(metadata: .empty), thumbnailData: nil)
+
+        let post = try store.createPost(name: "Duo", photoIDs: [p1.id, p2.id])
+        try store.delete(id: p1.id)
+
+        var catalog = try store.loadCatalog()
+        #expect(catalog.posts.first?.id == post.id)
+        #expect(catalog.posts.first?.photoIDs == [p2.id])
+
+        try store.delete(id: p2.id)
+        catalog = try store.loadCatalog()
+        #expect(catalog.posts.isEmpty)
+        #expect(catalog.items.isEmpty)
     }
 }

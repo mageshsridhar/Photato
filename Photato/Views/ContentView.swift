@@ -1,26 +1,28 @@
-import PhotatoCore
 import SwiftUI
 
 struct ContentView: View {
-    private let spec = ExportSpec.instagramPortrait
+    @State private var store = PhotatoStore()
+    @State private var isShowingGallery = false
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 12) {
-                Image(systemName: "photo.artframe")
-                    .font(.system(size: 40, weight: .light))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-
-                Text("Photato")
-                    .font(.title2.weight(.semibold))
-
-                Text("3:4 · \(spec.pixelWidth) × \(spec.pixelHeight)")
-                    .font(.footnote.monospacedDigit())
-                    .foregroundStyle(.secondary)
+            EditorView(store: store) {
+                isShowingGallery = true
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .accessibilityElement(children: .combine)
+            .sheet(isPresented: $isShowingGallery) {
+                NavigationStack {
+                    ContentUnavailableView(
+                        "Gallery",
+                        systemImage: "square.grid.2x2",
+                        description: Text("\(store.items.count) saved photo(s). Full Gallery & IG 3:4 Grid coming in PR 7.")
+                    )
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { isShowingGallery = false }
+                        }
+                    }
+                }
+            }
         }
     }
 }

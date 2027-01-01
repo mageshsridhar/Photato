@@ -7,7 +7,6 @@ struct GalleryView: View {
     @Bindable var store: PhotatoStore
     var onOpenNewPhoto: (Data) -> Void
     var onOpenNewPhotoURL: (URL) -> Void
-    var onOpenSample: (SamplePhotoGenerator.Sample) -> Void
     var onSelectItem: (FramedPhoto) -> Void
 
     @State private var pickerItem: PhotosPickerItem?
@@ -146,25 +145,6 @@ struct GalleryView: View {
                 .controlSize(.large)
                 #endif
             }
-
-            HStack(spacing: 16) {
-                Button("Camera Sample") {
-                    onOpenSample(.coastalDusk)
-                }
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("sampleCameraButton")
-
-                Button("iPhone Sample") {
-                    onOpenSample(.concreteLight)
-                }
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("samplePhoneButton")
-            }
-            .padding(.top, 4)
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -17,10 +17,6 @@ struct ContentView: View {
                     isShowingEditor = true
                     Task { await store.importPhoto(from: url) }
                 },
-                onOpenSample: { sample in
-                    isShowingEditor = true
-                    Task { await store.loadSample(sample) }
-                },
                 onSelectItem: { item in
                     isShowingEditor = true
                     Task { await store.openSavedItem(item) }

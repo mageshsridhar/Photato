@@ -16,6 +16,9 @@ let package = Package(
     targets: [
         .target(
             name: "PhotatoCore",
+            resources: [
+                .process("Resources")
+            ],
             swiftSettings: [
                 .enableUpcomingFeature("NonisolatedNonsendingByDefault")
             ]

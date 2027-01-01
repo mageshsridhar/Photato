@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import PhotatoCore
 import SwiftUI
 
@@ -141,9 +142,9 @@ struct RibbonPreviewView: View {
         let groupGap = max(6.0, 28.0 * scale)
         let strokeW = max(0.85, 2.35 * scale)
 
-        HStack(spacing: 0) {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
             // Left Group: Device (auto phone/camera icon) + Lens
-            HStack(spacing: groupGap) {
+            HStack(alignment: .firstTextBaseline, spacing: groupGap) {
                 if !metadata.device.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     ribbonItem(
                         icon: metadata.resolvedDeviceKind == .phone ? .phone : .camera,
@@ -174,7 +175,7 @@ struct RibbonPreviewView: View {
             Spacer(minLength: max(8.0, 28.0 * scale))
 
             // Right Group: Aperture + Shutter + ISO
-            HStack(spacing: groupGap) {
+            HStack(alignment: .firstTextBaseline, spacing: groupGap) {
                 if !metadata.aperture.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     ribbonItem(
                         icon: .aperture,
@@ -231,13 +232,17 @@ struct RibbonPreviewView: View {
         iconColor: Color
     ) -> some View {
         let iconSize = icon.opticalSize(forFontSize: fontSize)
-        return HStack(spacing: iconGap) {
+        let capHeight = CTFontGetCapHeight(RibbonFont.ctFont(size: fontSize, semibold: semibold))
+        return HStack(alignment: .firstTextBaseline, spacing: iconGap) {
             RibbonIconShape(icon: icon)
                 .stroke(iconColor, style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round, lineJoin: .round))
                 .frame(width: iconSize.width, height: iconSize.height)
+                .alignmentGuide(.firstTextBaseline) { d in
+                    icon == .camera ? d[.bottom] : d[VerticalAlignment.center] + capHeight / 2
+                }
 
             Text(text)
-                .font(.system(size: fontSize, weight: semibold ? .semibold : .medium))
+                .font(.custom(RibbonFont.postScriptName(semibold: semibold), fixedSize: fontSize))
                 .tracking(semibold ? -0.015 * fontSize : 0)
                 .monospacedDigit()
                 .foregroundStyle(textColor)

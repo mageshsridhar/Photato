@@ -199,9 +199,22 @@ public enum FrameRenderer {
             for (entry, xOffset) in zip(entries, offsets) {
                 let x = ribbonRectTopDown.minX + xOffset
                 let iconSize = entry.icon.opticalSize(forFontSize: fontSize)
+
+                // Compute CoreText font metrics first so flat-bottom icons (camera) align flush with the text baseline
+                let line = makeCTLine(text: entry.text, fontSize: fontSize, semibold: entry.isSemibold, color: entry.textColor)
+                let font = RibbonFont.ctFont(size: fontSize, semibold: entry.isSemibold)
+                let capHeight = CTFontGetCapHeight(font)
+                let cgMidY = canvasHeight - midYTopDown
+                let baselineY = cgMidY - capHeight / 2
+                let baselineTopDown = canvasHeight - baselineY
+
+                let iconTopY = entry.icon == .camera
+                    ? baselineTopDown - iconSize.height
+                    : midYTopDown - iconSize.height / 2
+
                 let iconRectTopDown = CGRect(
                     x: x,
-                    y: midYTopDown - iconSize.height / 2,
+                    y: iconTopY,
                     width: iconSize.width,
                     height: iconSize.height
                 )
@@ -220,12 +233,6 @@ public enum FrameRenderer {
                 ctx.restoreGState()
 
                 // Draw CoreText glyph run (native CG bottom-up coordinates, centered on cap-height)
-                let line = makeCTLine(text: entry.text, fontSize: fontSize, semibold: entry.isSemibold, color: entry.textColor)
-                let font = makeSystemFont(size: fontSize, semibold: entry.isSemibold)
-                let capHeight = CTFontGetCapHeight(font)
-                let cgMidY = canvasHeight - midYTopDown
-                let baselineY = cgMidY - capHeight / 2
-
                 ctx.saveGState()
                 ctx.textMatrix = .identity
                 ctx.textPosition = CGPoint(x: x + iconSize.width + iconGap, y: baselineY)
@@ -238,24 +245,8 @@ public enum FrameRenderer {
         drawGroup(rightEntries, offsets: resolved.rightPositions)
     }
 
-    private static func makeSystemFont(size: CGFloat, semibold: Bool) -> CTFont {
-        let uiType: CTFontUIFontType = semibold ? .emphasizedSystem : .system
-        let base = CTFontCreateUIFontForLanguage(uiType, size, nil)
-            ?? CTFontCreateWithName("HelveticaNeue" as CFString, size, nil)
-
-        // Enable tabular figures so exposure specs align cleanly
-        let featureSettings: [[CFString: Any]] = [[
-            kCTFontFeatureTypeIdentifierKey: kNumberSpacingType,
-            kCTFontFeatureSelectorIdentifierKey: kMonospacedNumbersSelector
-        ]]
-        let descriptor = CTFontDescriptorCreateWithAttributes([
-            kCTFontFeatureSettingsAttribute: featureSettings
-        ] as CFDictionary)
-        return CTFontCreateCopyWithAttributes(base, size, nil, descriptor)
-    }
-
     private static func makeCTLine(text: String, fontSize: CGFloat, semibold: Bool, color: CGColor) -> CTLine {
-        let font = makeSystemFont(size: fontSize, semibold: semibold)
+        let font = RibbonFont.ctFont(size: fontSize, semibold: semibold)
         var attrs: [NSAttributedString.Key: Any] = [
             NSAttributedString.Key(kCTFontAttributeName as String): font,
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): color

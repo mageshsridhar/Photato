@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import Foundation
 import ImageIO
 import Testing
@@ -7,6 +8,21 @@ import UniformTypeIdentifiers
 
 @Suite("1080×1440 sRGB Frame Renderer")
 struct FrameRendererTests {
+    @Test func `loads bundled Geist fonts for Ribbon typography`() {
+        let medium = RibbonFont.ctFont(size: 25.5, semibold: false)
+        let semibold = RibbonFont.ctFont(size: 25.5, semibold: true)
+
+        #expect((CTFontCopyPostScriptName(medium) as String) == "Geist-Medium")
+        #expect((CTFontCopyPostScriptName(semibold) as String) == "Geist-SemiBold")
+    }
+
+    @Test func `uses square exposure-box geometry for ISO icon`() {
+        let vb = RibbonIcon.iso.viewBox
+        #expect(vb.width == vb.height)
+        let path = RibbonIcon.iso.path(in: CGRect(x: 0, y: 0, width: 24, height: 24))
+        #expect(!path.isEmpty)
+    }
+
     @Test func `exports exact 1080x1440 sRGB JPEG for Instagram`() throws {
         let source = try makeSolidCGImage(width: 800, height: 1200, red: 0.15, green: 0.35, blue: 0.55)
         let meta = PhotoMetadata(

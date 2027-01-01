@@ -120,53 +120,64 @@ struct GalleryView: View {
         }
         .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: isSelecting)
         .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.isImportingBatch)
-        .navigationTitle("Photato")
         #if os(iOS)
-        .navigationBarTitleDisplayMode(.large)
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+        #else
+        .navigationTitle("Photato")
         #endif
         .toolbar {
+            #if os(iOS)
+            ToolbarItem(placement: .topBarLeading) {
+                Text("Photato")
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(.primary)
+                    .fixedSize()
+                    .accessibilityAddTraits(.isHeader)
+            }
+            #endif
+
             ToolbarItemGroup(placement: .primaryAction) {
-                if isSelecting {
-                    Button {
-                        exitSelectionMode()
-                    } label: {
-                        Text("Done")
-                            .fontWeight(.medium)
-                            .padding(.horizontal, 8)
-                    }
-                } else {
-                    if !store.galleryEntries.isEmpty {
+                if !store.galleryEntries.isEmpty {
+                    if isSelecting {
+                        Button {
+                            exitSelectionMode()
+                        } label: {
+                            Image(systemName: "xmark")
+                        }
+                        .accessibilityLabel("Done Selecting")
+                        .accessibilityIdentifier("doneSelectingButton")
+                    } else {
                         Button {
                             isSelecting = true
                             selectedEntryIDs = []
                         } label: {
-                            Text("Select")
-                                .fontWeight(.medium)
-                                .padding(.horizontal, 8)
+                            Image(systemName: "checkmark.circle")
                         }
+                        .accessibilityLabel("Select Photos")
                         .accessibilityIdentifier("selectGalleryButton")
-                    }
 
-                    #if os(macOS)
-                    Button {
-                        isShowingFileImporter = true
-                    } label: {
-                        Label("Open Files", systemImage: "folder")
-                    }
-                    .keyboardShortcut("o", modifiers: .command)
-                    #endif
+                        #if os(macOS)
+                        Button {
+                            isShowingFileImporter = true
+                        } label: {
+                            Label("Open Files", systemImage: "folder")
+                        }
+                        .keyboardShortcut("o", modifiers: .command)
+                        #endif
 
-                    PhotosPicker(
-                        selection: $pickerItems,
-                        maxSelectionCount: 20,
-                        selectionBehavior: .ordered,
-                        matching: .images,
-                        photoLibrary: .shared()
-                    ) {
-                        Image(systemName: "plus")
+                        PhotosPicker(
+                            selection: $pickerItems,
+                            maxSelectionCount: 20,
+                            selectionBehavior: .ordered,
+                            matching: .images,
+                            photoLibrary: .shared()
+                        ) {
+                            Image(systemName: "plus")
+                        }
+                        .accessibilityLabel("Add Photos")
+                        .accessibilityIdentifier("galleryAddPhotoButton")
                     }
-                    .accessibilityLabel("Add Photos")
-                    .accessibilityIdentifier("galleryAddPhotoButton")
                 }
             }
         }

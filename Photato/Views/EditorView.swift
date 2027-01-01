@@ -705,156 +705,159 @@ private struct ExifInspectorView: View {
     }
 
     private var sidebarActionFooter: some View {
-        HStack(spacing: 10) {
-            #if os(iOS)
-            Menu {
-                if store.isEditingPost && store.activePostItems.count > 1 {
-                    Button {
-                        Task { await store.exportActivePostToPhotosLibrary() }
-                    } label: {
-                        Label("Save All \(store.activePostItems.count) to Photos", systemImage: "square.stack.3d.up")
-                    }
-
-                    Divider()
-                }
-
-                Button {
-                    Task { await store.exportToPhotosLibrary() }
-                } label: {
-                    Label(store.isEditingPost ? "Save Current to Photos" : "Save to Photos", systemImage: "square.and.arrow.down")
-                }
-
-                Button {
-                    onExportCurrentFile()
-                } label: {
-                    Label("Save to Files", systemImage: "folder")
-                }
-
-                if let url = store.shareFileURL {
-                    ShareLink(item: url) {
-                        Label("Share…", systemImage: "square.and.arrow.up")
-                    }
-                }
-            } label: {
-                Group {
-                    if store.isExporting {
-                        ProgressView()
-                    } else {
-                        Label("Export", systemImage: "square.and.arrow.up")
-                            .font(.subheadline.weight(.medium))
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .frame(height: 44)
-                .contentShape(Capsule())
-                .glassEffect(.regular.interactive(), in: .capsule)
-            }
-            .tint(.primary)
-            .accessibilityLabel("Export for Instagram")
-            .accessibilityIdentifier("exportButton")
-            #else
-            if store.isEditingPost && store.activePostItems.count > 1 {
+        GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 10) {
+                #if os(iOS)
                 Menu {
+                    if store.isEditingPost && store.activePostItems.count > 1 {
+                        Button {
+                            Task { await store.exportActivePostToPhotosLibrary() }
+                        } label: {
+                            Label("Save All \(store.activePostItems.count) to Photos", systemImage: "square.stack.3d.up")
+                        }
+
+                        Divider()
+                    }
+
                     Button {
-                        onExportPostFolder()
+                        Task { await store.exportToPhotosLibrary() }
                     } label: {
-                        Label("Export All \(store.activePostItems.count) to Folder…", systemImage: "folder.badge.plus")
+                        Label(store.isEditingPost ? "Save Current to Photos" : "Save to Photos", systemImage: "square.and.arrow.down")
                     }
 
                     Button {
                         onExportCurrentFile()
                     } label: {
-                        Label("Export Current JPEG…", systemImage: "square.and.arrow.up")
+                        Label("Save to Files", systemImage: "folder")
+                    }
+
+                    if let url = store.shareFileURL {
+                        ShareLink(item: url) {
+                            Label("Share…", systemImage: "square.and.arrow.up")
+                        }
                     }
                 } label: {
                     Group {
                         if store.isExporting {
-                            ProgressView().controlSize(.small)
+                            ProgressView()
                         } else {
-                            Label("Export", systemImage: "square.and.arrow.up")
-                                .font(.subheadline.weight(.medium))
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 17, weight: .medium))
                         }
                     }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 36)
-                    .contentShape(Capsule())
-                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+                    .glassEffect(.regular.interactive(), in: .circle)
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
                 .tint(.primary)
-                .accessibilityLabel("Export Post")
+                .accessibilityLabel("Export for Instagram")
                 .accessibilityIdentifier("exportButton")
-            } else {
-                Button {
-                    onExportCurrentFile()
-                } label: {
-                    Group {
-                        if store.isExporting {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Label("Export", systemImage: "square.and.arrow.up")
-                                .font(.subheadline.weight(.medium))
+                #else
+                if store.isEditingPost && store.activePostItems.count > 1 {
+                    Menu {
+                        Button {
+                            onExportPostFolder()
+                        } label: {
+                            Label("Export All \(store.activePostItems.count) to Folder…", systemImage: "folder.badge.plus")
                         }
+
+                        Button {
+                            onExportCurrentFile()
+                        } label: {
+                            Label("Export Current JPEG…", systemImage: "square.and.arrow.up")
+                        }
+                    } label: {
+                        Group {
+                            if store.isExporting {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: 15, weight: .medium))
+                            }
+                        }
+                        .foregroundStyle(.primary)
+                        .frame(width: 38, height: 38)
+                        .contentShape(Circle())
+                        .glassEffect(.regular.interactive(), in: .circle)
                     }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .tint(.primary)
+                    .fixedSize()
+                    .accessibilityLabel("Export Post")
+                    .accessibilityIdentifier("exportButton")
+                } else {
+                    Button {
+                        onExportCurrentFile()
+                    } label: {
+                        Group {
+                            if store.isExporting {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: 15, weight: .medium))
+                            }
+                        }
+                        .foregroundStyle(.primary)
+                        .frame(width: 38, height: 38)
+                        .contentShape(Circle())
+                        .glassEffect(.regular.interactive(), in: .circle)
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut("e", modifiers: .command)
+                    .accessibilityLabel("Export 1080 by 1440 JPEG")
+                    .accessibilityIdentifier("exportButton")
+                }
+                #endif
+
+                #if os(macOS)
+                Button {
+                    Task { await store.saveToGallery() }
+                } label: {
+                    HStack(spacing: 5) {
+                        if store.didJustSave {
+                            Image(systemName: "checkmark")
+                                .font(.subheadline.weight(.bold))
+                        }
+                        Text(store.didJustSave ? "Saved" : "Save")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 36)
+                    .frame(height: 38)
                     .contentShape(Capsule())
-                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .glassEffect(.regular.tint(store.didJustSave ? .green : .accentColor).interactive(), in: .capsule)
+                    .contentTransition(.interpolate)
                 }
                 .buttonStyle(.plain)
-                .keyboardShortcut("e", modifiers: .command)
-                .accessibilityLabel("Export 1080 by 1440 JPEG")
-                .accessibilityIdentifier("exportButton")
-            }
-            #endif
-
-            #if os(macOS)
-            Button {
-                Task { await store.saveToGallery() }
-            } label: {
-                HStack(spacing: 5) {
-                    if store.didJustSave {
-                        Image(systemName: "checkmark")
-                            .font(.subheadline.weight(.bold))
+                .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.didJustSave)
+                .keyboardShortcut("s", modifiers: .command)
+                .accessibilityIdentifier("saveToGalleryButton")
+                #else
+                Button {
+                    Task { await store.saveToGallery() }
+                } label: {
+                    HStack(spacing: 5) {
+                        if store.didJustSave {
+                            Image(systemName: "checkmark")
+                                .font(.subheadline.weight(.bold))
+                        }
+                        Text(store.didJustSave ? "Saved" : "Save")
+                            .font(.subheadline.weight(.semibold))
                     }
-                    Text(store.didJustSave ? "Saved" : "Save")
-                        .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 32)
+                    .contentTransition(.interpolate)
                 }
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .frame(height: 36)
-                .contentShape(Capsule())
-                .glassEffect(.regular.tint(store.didJustSave ? .green : .accentColor).interactive(), in: .capsule)
-                .contentTransition(.interpolate)
+                .buttonStyle(.glassProminent)
+                .tint(store.didJustSave ? .green : .accentColor)
+                .buttonBorderShape(.capsule)
+                .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.didJustSave)
+                .keyboardShortcut("s", modifiers: .command)
+                .accessibilityIdentifier("saveToGalleryButton")
+                #endif
             }
-            .buttonStyle(.plain)
-            .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.didJustSave)
-            .keyboardShortcut("s", modifiers: .command)
-            .accessibilityIdentifier("saveToGalleryButton")
-            #else
-            Button {
-                Task { await store.saveToGallery() }
-            } label: {
-                HStack(spacing: 5) {
-                    if store.didJustSave {
-                        Image(systemName: "checkmark")
-                            .font(.subheadline.weight(.bold))
-                    }
-                    Text(store.didJustSave ? "Saved" : "Save")
-                        .font(.subheadline.weight(.semibold))
-                }
-                .frame(maxWidth: .infinity)
-                .frame(height: 32)
-                .contentTransition(.interpolate)
-            }
-            .buttonStyle(.glassProminent)
-            .tint(store.didJustSave ? .green : .accentColor)
-            .buttonBorderShape(.capsule)
-            .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.didJustSave)
-            .keyboardShortcut("s", modifiers: .command)
-            .accessibilityIdentifier("saveToGalleryButton")
-            #endif
         }
         .padding(.horizontal, 16)
         .padding(.top, 12)

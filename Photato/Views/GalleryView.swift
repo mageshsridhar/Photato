@@ -127,14 +127,22 @@ struct GalleryView: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if isSelecting {
-                    Button("Done") {
+                    Button {
                         exitSelectionMode()
+                    } label: {
+                        Text("Done")
+                            .fontWeight(.medium)
+                            .padding(.horizontal, 8)
                     }
                 } else {
                     if !store.galleryEntries.isEmpty {
-                        Button("Select") {
+                        Button {
                             isSelecting = true
                             selectedEntryIDs = []
+                        } label: {
+                            Text("Select")
+                                .fontWeight(.medium)
+                                .padding(.horizontal, 8)
                         }
                         .accessibilityIdentifier("selectGalleryButton")
                     }
@@ -318,43 +326,46 @@ struct GalleryView: View {
     }
 
     private var selectionActionBar: some View {
-        HStack(spacing: 10) {
-            Button(role: .destructive) {
-                pendingDelete = .selection(entryIDs: selectedEntryIDs, photoCount: selectedPhotoCount)
-            } label: {
-                Label(
-                    selectedPhotoCount > 0 ? "Delete (\(selectedPhotoCount))" : "Delete",
-                    systemImage: "trash"
-                )
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(selectedEntryIDs.isEmpty ? Color.secondary : Color.red)
-            }
-            .buttonStyle(.plain)
-            .disabled(selectedEntryIDs.isEmpty)
-            .accessibilityIdentifier("batchDeleteButton")
+        GlassEffectContainer(spacing: 12) {
+            HStack(spacing: 12) {
+                Button(role: .destructive) {
+                    pendingDelete = .selection(entryIDs: selectedEntryIDs, photoCount: selectedPhotoCount)
+                } label: {
+                    Label(
+                        selectedPhotoCount > 0 ? "Delete (\(selectedPhotoCount))" : "Delete",
+                        systemImage: "trash"
+                    )
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(selectedEntryIDs.isEmpty ? Color.secondary : Color.red)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 42)
+                    .contentShape(Capsule())
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                }
+                .buttonStyle(.plain)
+                .disabled(selectedEntryIDs.isEmpty)
+                .accessibilityIdentifier("batchDeleteButton")
 
-            Spacer(minLength: 8)
+                Spacer(minLength: 8)
 
-            Button {
-                pendingImportData = []
-                pendingGroupPhotoIDs = store.expandedPhotoIDs(forEntryIDs: selectedEntryIDs)
-                draftPostName = ""
-                isShowingNewPostAlert = true
-            } label: {
-                Label("Group into Post", systemImage: "square.stack")
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 6)
-                    .frame(minHeight: 30)
+                Button {
+                    pendingImportData = []
+                    pendingGroupPhotoIDs = store.expandedPhotoIDs(forEntryIDs: selectedEntryIDs)
+                    draftPostName = ""
+                    isShowingNewPostAlert = true
+                } label: {
+                    Label("Group into Post", systemImage: "square.stack")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 30)
+                }
+                .buttonStyle(.glassProminent)
+                .buttonBorderShape(.capsule)
+                .disabled(selectedEntryIDs.isEmpty)
+                .accessibilityIdentifier("confirmGroupIntoPostButton")
             }
-            .buttonStyle(.glassProminent)
-            .buttonBorderShape(.capsule)
-            .disabled(selectedEntryIDs.isEmpty)
-            .accessibilityIdentifier("confirmGroupIntoPostButton")
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .glassEffect(.regular, in: .capsule)
-        .frame(maxWidth: 440)
+        .frame(maxWidth: 460)
     }
 
     private var galleryBackground: some View {

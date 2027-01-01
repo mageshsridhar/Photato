@@ -98,9 +98,7 @@ struct EditorView: View {
                         onExportPostFolder: { isShowingFolderExporter = true }
                     )
                     .frame(width: 304)
-                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                     .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-                    .shadow(color: .black.opacity(0.14), radius: 22, y: 10)
                     .padding(.trailing, 16)
                     .padding(.vertical, 14)
                     .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))

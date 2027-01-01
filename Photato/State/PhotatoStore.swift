@@ -26,6 +26,14 @@ nonisolated enum PhotoWork {
     }
 
     @concurrent
+    static func loadAndDecode(url: URL) async -> LoadedPhoto? {
+        guard let data = try? Data(contentsOf: url) else {
+            return nil
+        }
+        return await decode(data: data)
+    }
+
+    @concurrent
     static func renderThumbnail(
         originalData: Data,
         metadata: PhotoMetadata,
@@ -109,6 +117,7 @@ final class PhotatoStore {
 
     var items: [FramedPhoto] = []
     var posts: [PhotoPost] = []
+    private(set) var galleryEntries: [GalleryEntry] = []
 
     struct PendingSlideEdit: Equatable {
         var metadata: PhotoMetadata
@@ -144,6 +153,7 @@ final class PhotatoStore {
 
     private var statusTask: Task<Void, Never>?
     private var savedBadgeTask: Task<Void, Never>?
+    private var pendingDiskTask: Task<Void, Never>?
 
     init(galleryStore: GalleryStore = GalleryStore(rootURL: GalleryStore.defaultRootURL())) {
         self.galleryStore = galleryStore
@@ -199,8 +209,8 @@ final class PhotatoStore {
             || abs(lhs.panY - rhs.panY) > 1e-6
     }
 
-    /// Gallery feed ordered by most recently updated, grouping post photos into stacked post cards.
-    var galleryEntries: [GalleryEntry] {
+    /// Rebuilds the cached gallery feed ordered by most recently updated, grouping post photos into stacked post cards.
+    private func rebuildGalleryEntries() {
         let lookup = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
         var groupedIDs = Set<UUID>()
         var entries: [GalleryEntry] = []
@@ -216,7 +226,7 @@ final class PhotatoStore {
             entries.append(.single(item))
         }
 
-        return entries.sorted { $0.updatedAt > $1.updatedAt }
+        galleryEntries = entries.sorted { $0.updatedAt > $1.updatedAt }
     }
 
     var ungroupedItems: [FramedPhoto] {
@@ -224,10 +234,27 @@ final class PhotatoStore {
         return items.filter { !groupedIDs.contains($0.id) }
     }
 
+    private func enqueueDiskWrite(_ work: @escaping @Sendable () -> Void) {
+        let previous = pendingDiskTask
+        pendingDiskTask = Task.detached(priority: .utility) {
+            await previous?.value
+            work()
+        }
+    }
+
+    private func flushDiskWrites() async {
+        await pendingDiskTask?.value
+    }
+
     func reloadGallery() {
         let catalog = (try? galleryStore.loadCatalog()) ?? GalleryCatalog()
+        applyCatalog(catalog)
+    }
+
+    private func applyCatalog(_ catalog: GalleryCatalog) {
         items = catalog.items
         posts = catalog.posts
+        rebuildGalleryEntries()
 
         if let activePostID, let refreshed = posts.first(where: { $0.id == activePostID }) {
             activePostName = refreshed.name
@@ -301,6 +328,8 @@ final class PhotatoStore {
             isLoadingPhoto = false
         }
 
+        await flushDiskWrites()
+
         var savedIDs: [UUID] = []
         for (idx, data) in dataList.enumerated() {
             updateImportProgress(completed: idx, total: dataList.count, verb: "Framing")
@@ -343,6 +372,8 @@ final class PhotatoStore {
         errorMessage = nil
         updateImportProgress(completed: 0, total: dataList.count, verb: "Adding")
         defer { finishImportProgress() }
+
+        await flushDiskWrites()
 
         var addedIDs: [UUID] = []
         for (idx, data) in dataList.enumerated() {
@@ -425,28 +456,25 @@ final class PhotatoStore {
         errorMessage = nil
         defer { isLoadingPhoto = false }
 
-        do {
-            let data = try galleryStore.originalData(for: item)
-            guard let loaded = await PhotoWork.decode(data: data) else {
-                errorMessage = "Could not load original photo from gallery."
-                return
-            }
-            let pending = pendingSlideEdits.removeValue(forKey: item.id)
-            activeItemID = item.id
-            originalData = data
-            previewImage = loaded.previewImage
-            activeAura = loaded.aura
-            metadata = pending?.metadata ?? item.metadata
-            crop = pending?.crop ?? item.crop
-            mat = .white
-            didJustSave = false
-            saveLabelShowsSaved = false
-            shareFileURL = nil
-            if animateSlide {
-                slideChangeToken += 1
-            }
-        } catch {
+        let url = galleryStore.originalURL(for: item)
+        guard let loaded = await PhotoWork.loadAndDecode(url: url) else {
             errorMessage = "Saved photo file could not be read."
+            return
+        }
+
+        let pending = pendingSlideEdits.removeValue(forKey: item.id)
+        activeItemID = item.id
+        originalData = loaded.originalData
+        previewImage = loaded.previewImage
+        activeAura = loaded.aura
+        metadata = pending?.metadata ?? item.metadata
+        crop = pending?.crop ?? item.crop
+        mat = .white
+        didJustSave = false
+        saveLabelShowsSaved = false
+        shareFileURL = nil
+        if animateSlide {
+            slideChangeToken += 1
         }
     }
 
@@ -457,54 +485,94 @@ final class PhotatoStore {
         isSaving = true
         defer { isSaving = false }
 
+        await flushDiskWrites()
+
+        let storeRef = galleryStore
+        let currentItemID = activeItemID
+        let currentMetadata = metadata
+        let currentCrop = crop.clamped()
+        let activeDirty = currentItemID.map { activeSlideDiffersFromSaved(id: $0) } ?? true
+        let activeSnapshot = currentItemID.flatMap { id in items.first(where: { $0.id == id }) }
+        let dirtyOthers: [(FramedPhoto, PendingSlideEdit)] = pendingSlideEdits.compactMap { slideID, edit in
+            guard let existing = items.first(where: { $0.id == slideID }) else { return nil }
+            return (existing, edit)
+        }
+
         do {
-            // 1. Save active photo if new or modified
-            if let existingID = activeItemID {
-                if activeSlideDiffersFromSaved(id: existingID),
-                   var existing = items.first(where: { $0.id == existingID }) {
-                    let thumb = await PhotoWork.renderThumbnail(
-                        originalData: originalData,
-                        metadata: metadata,
-                        crop: crop,
-                        mat: .white
-                    )
-                    existing.metadata = metadata
-                    existing.crop = crop.clamped()
-                    existing.mat = .white
-                    _ = try galleryStore.update(item: existing, thumbnailData: thumb)
-                }
-                pendingSlideEdits.removeValue(forKey: existingID)
-            } else {
-                let thumb = await PhotoWork.renderThumbnail(
+            // Render thumbnails off main actor
+            var activeThumb: Data?
+            if activeDirty {
+                activeThumb = await PhotoWork.renderThumbnail(
                     originalData: originalData,
-                    metadata: metadata,
-                    crop: crop,
+                    metadata: currentMetadata,
+                    crop: currentCrop,
                     mat: .white
                 )
-                let newItem = FramedPhoto(metadata: metadata, crop: crop.clamped(), mat: .white)
-                let saved = try galleryStore.save(originalData: originalData, item: newItem, thumbnailData: thumb)
-                activeItemID = saved.id
             }
 
-            // 2. Persist any other dirty slides in the current Post
-            let dirtyOthers = pendingSlideEdits
-            for (slideID, edit) in dirtyOthers {
-                guard var existing = items.first(where: { $0.id == slideID }),
-                      let orig = try? galleryStore.originalData(for: existing) else { continue }
+            var otherRendered: [(FramedPhoto, PendingSlideEdit, Data?)] = []
+            for (existing, edit) in dirtyOthers {
+                let origURL = storeRef.originalURL(for: existing)
+                guard let orig = await Task.detached(priority: .userInitiated, operation: {
+                    try? Data(contentsOf: origURL)
+                }).value else { continue }
                 let thumb = await PhotoWork.renderThumbnail(
                     originalData: orig,
                     metadata: edit.metadata,
                     crop: edit.crop,
                     mat: .white
                 )
-                existing.metadata = edit.metadata
-                existing.crop = edit.crop.clamped()
-                existing.mat = .white
-                _ = try galleryStore.update(item: existing, thumbnailData: thumb)
+                otherRendered.append((existing, edit, thumb))
             }
-            pendingSlideEdits.removeAll()
 
-            reloadGallery()
+            // Persist all changes and reload catalog off main actor
+            let (savedActiveID, updatedCatalog) = try await Task.detached(priority: .userInitiated) {
+                var resolvedActiveID = currentItemID
+                if var existing = activeSnapshot {
+                    if activeDirty {
+                        existing.metadata = currentMetadata
+                        existing.crop = currentCrop
+                        existing.mat = .white
+                        let updated = try storeRef.update(item: existing, thumbnailData: activeThumb)
+                        if let activeThumb {
+                            ThumbnailCache.shared.store(
+                                thumbnailData: activeThumb,
+                                forKey: "\(updated.id.uuidString)-\(updated.updatedAt.timeIntervalSince1970)"
+                            )
+                        }
+                    }
+                } else {
+                    let newItem = FramedPhoto(metadata: currentMetadata, crop: currentCrop, mat: .white)
+                    let saved = try storeRef.save(originalData: originalData, item: newItem, thumbnailData: activeThumb)
+                    resolvedActiveID = saved.id
+                    if let activeThumb {
+                        ThumbnailCache.shared.store(
+                            thumbnailData: activeThumb,
+                            forKey: "\(saved.id.uuidString)-\(saved.updatedAt.timeIntervalSince1970)"
+                        )
+                    }
+                }
+
+                for (var existing, edit, thumb) in otherRendered {
+                    existing.metadata = edit.metadata
+                    existing.crop = edit.crop.clamped()
+                    existing.mat = .white
+                    let updated = try storeRef.update(item: existing, thumbnailData: thumb)
+                    if let thumb {
+                        ThumbnailCache.shared.store(
+                            thumbnailData: thumb,
+                            forKey: "\(updated.id.uuidString)-\(updated.updatedAt.timeIntervalSince1970)"
+                        )
+                    }
+                }
+
+                let catalog = try storeRef.loadCatalog()
+                return (resolvedActiveID, catalog)
+            }.value
+
+            activeItemID = savedActiveID
+            pendingSlideEdits.removeAll()
+            applyCatalog(updatedCatalog)
             triggerSavedCelebration()
         } catch {
             errorMessage = "Could not save to gallery."
@@ -516,24 +584,49 @@ final class PhotatoStore {
         guard !photoIDs.isEmpty else { return nil }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedName = trimmed.isEmpty ? "Untitled Post" : trimmed
-        do {
-            let post = try galleryStore.createPost(name: resolvedName, photoIDs: photoIDs)
-            reloadGallery()
-            return post
-        } catch {
-            errorMessage = "Could not group photos into post."
-            return nil
+
+        let validIDs = Set(items.map(\.id))
+        var seen = Set<UUID>()
+        let deduped = photoIDs.filter { validIDs.contains($0) && seen.insert($0).inserted }
+        guard !deduped.isEmpty else { return nil }
+
+        // Optimistic in-memory update so grid reflows at 120fps without waiting on disk
+        let claimed = Set(deduped)
+        for idx in posts.indices {
+            posts[idx].photoIDs.removeAll { claimed.contains($0) }
         }
+        posts.removeAll { $0.photoIDs.isEmpty }
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded())
+        let optimisticPost = PhotoPost(name: resolvedName, createdAt: now, updatedAt: now, photoIDs: deduped)
+        posts.insert(optimisticPost, at: 0)
+        rebuildGalleryEntries()
+
+        let storeRef = galleryStore
+        let postID = optimisticPost.id
+        enqueueDiskWrite {
+            _ = try? storeRef.createPost(id: postID, name: resolvedName, photoIDs: deduped)
+        }
+
+        return optimisticPost
     }
 
     func renamePost(id: UUID, name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if let updated = try? galleryStore.renamePost(id: id, name: trimmed) {
-            if activePostID == id {
-                activePostName = updated.name
-            }
-            reloadGallery()
+
+        if let idx = posts.firstIndex(where: { $0.id == id }) {
+            posts[idx].name = trimmed
+            posts[idx].updatedAt = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded())
+            posts.sort { $0.updatedAt > $1.updatedAt }
+            rebuildGalleryEntries()
+        }
+        if activePostID == id {
+            activePostName = trimmed
+        }
+
+        let storeRef = galleryStore
+        enqueueDiskWrite {
+            _ = try? storeRef.renamePost(id: id, name: trimmed)
         }
     }
 
@@ -545,9 +638,17 @@ final class PhotatoStore {
         var reordered = activePostPhotoIDs
         let moved = reordered.remove(at: fromIdx)
         reordered.insert(moved, at: toIdx)
-        if let updated = try? galleryStore.updatePostPhotos(id: postID, photoIDs: reordered) {
-            activePostPhotoIDs = updated.photoIDs
-            reloadGallery()
+
+        activePostPhotoIDs = reordered
+        if let idx = posts.firstIndex(where: { $0.id == postID }) {
+            posts[idx].photoIDs = reordered
+            rebuildGalleryEntries()
+        }
+
+        let storeRef = galleryStore
+        let reorderedIDs = reordered
+        enqueueDiskWrite {
+            _ = try? storeRef.updatePostPhotos(id: postID, photoIDs: reorderedIDs)
         }
     }
 
@@ -556,37 +657,57 @@ final class PhotatoStore {
         pendingSlideEdits.removeValue(forKey: id)
         var remaining = activePostPhotoIDs
         remaining.removeAll { $0 == id }
+        let storeRef = galleryStore
+
         if remaining.isEmpty {
-            try? galleryStore.ungroupPost(id: postID)
+            posts.removeAll { $0.id == postID }
             activePostID = nil
             activePostName = ""
             activePostPhotoIDs = []
             pendingSlideEdits = [:]
-            reloadGallery()
+            rebuildGalleryEntries()
+            enqueueDiskWrite {
+                try? storeRef.ungroupPost(id: postID)
+            }
             return
         }
-        if let updated = try? galleryStore.updatePostPhotos(id: postID, photoIDs: remaining) {
-            activePostPhotoIDs = updated.photoIDs
-            reloadGallery()
-            if activeItemID == id, let nextID = updated.photoIDs.first {
-                await loadSlideItem(id: nextID)
-            }
+
+        activePostPhotoIDs = remaining
+        if let idx = posts.firstIndex(where: { $0.id == postID }) {
+            posts[idx].photoIDs = remaining
+        }
+        rebuildGalleryEntries()
+        let remainingIDs = remaining
+        enqueueDiskWrite {
+            _ = try? storeRef.updatePostPhotos(id: postID, photoIDs: remainingIDs)
+        }
+
+        if activeItemID == id, let nextID = remaining.first {
+            await loadSlideItem(id: nextID)
         }
     }
 
     func ungroupPost(_ post: PhotoPost) {
-        try? galleryStore.ungroupPost(id: post.id)
+        posts.removeAll { $0.id == post.id }
         if activePostID == post.id {
             activePostID = nil
             activePostName = ""
             activePostPhotoIDs = []
             pendingSlideEdits = [:]
         }
-        reloadGallery()
+        rebuildGalleryEntries()
+
+        let storeRef = galleryStore
+        let postID = post.id
+        enqueueDiskWrite {
+            try? storeRef.ungroupPost(id: postID)
+        }
     }
 
     func deletePost(_ post: PhotoPost) {
-        try? galleryStore.deletePost(id: post.id)
+        let photoIDSet = Set(post.photoIDs)
+        posts.removeAll { $0.id == post.id }
+        items.removeAll { photoIDSet.contains($0.id) }
         if activePostID == post.id {
             activePostID = nil
             activePostName = ""
@@ -594,38 +715,71 @@ final class PhotatoStore {
             pendingSlideEdits = [:]
             activeItemID = nil
         }
-        reloadGallery()
+        rebuildGalleryEntries()
+
+        let storeRef = galleryStore
+        let postID = post.id
+        enqueueDiskWrite {
+            try? storeRef.deletePost(id: postID)
+        }
     }
 
     func deleteItem(_ item: FramedPhoto) {
-        try? galleryStore.delete(id: item.id)
+        items.removeAll { $0.id == item.id }
+        for idx in posts.indices {
+            posts[idx].photoIDs.removeAll { $0 == item.id }
+        }
+        posts.removeAll { $0.photoIDs.isEmpty }
         pendingSlideEdits.removeValue(forKey: item.id)
         if activeItemID == item.id {
             activeItemID = nil
         }
-        reloadGallery()
+        rebuildGalleryEntries()
+
+        let storeRef = galleryStore
+        let itemID = item.id
+        enqueueDiskWrite {
+            try? storeRef.delete(id: itemID)
+        }
     }
 
     func deleteEntries(ids: [UUID]) {
         let idSet = Set(ids)
-        for post in posts where idSet.contains(post.id) {
-            try? galleryStore.deletePost(id: post.id)
-            if activePostID == post.id {
-                activePostID = nil
-                activePostName = ""
-                activePostPhotoIDs = []
-                pendingSlideEdits = [:]
-                activeItemID = nil
+        let matchingPostIDs = posts.filter { idSet.contains($0.id) }.map(\.id)
+        let postPhotoIDs = Set(posts.filter { idSet.contains($0.id) }.flatMap(\.photoIDs))
+        let matchingItemIDs = items.filter { idSet.contains($0.id) && !postPhotoIDs.contains($0.id) }.map(\.id)
+
+        posts.removeAll { idSet.contains($0.id) }
+        items.removeAll { idSet.contains($0.id) || postPhotoIDs.contains($0.id) }
+        for idx in posts.indices {
+            posts[idx].photoIDs.removeAll { idSet.contains($0) || postPhotoIDs.contains($0) }
+        }
+        posts.removeAll { $0.photoIDs.isEmpty }
+
+        if let activePostID, idSet.contains(activePostID) {
+            self.activePostID = nil
+            activePostName = ""
+            activePostPhotoIDs = []
+            pendingSlideEdits = [:]
+            activeItemID = nil
+        }
+        for id in idSet {
+            pendingSlideEdits.removeValue(forKey: id)
+        }
+        if let activeItemID, idSet.contains(activeItemID) || postPhotoIDs.contains(activeItemID) {
+            self.activeItemID = nil
+        }
+        rebuildGalleryEntries()
+
+        let storeRef = galleryStore
+        enqueueDiskWrite {
+            for postID in matchingPostIDs {
+                try? storeRef.deletePost(id: postID)
+            }
+            for itemID in matchingItemIDs {
+                try? storeRef.delete(id: itemID)
             }
         }
-        for item in items where idSet.contains(item.id) {
-            try? galleryStore.delete(id: item.id)
-            pendingSlideEdits.removeValue(forKey: item.id)
-            if activeItemID == item.id {
-                activeItemID = nil
-            }
-        }
-        reloadGallery()
     }
 
     /// Expands a selection of gallery entry IDs (single prints and/or posts) into an ordered list of photo IDs.

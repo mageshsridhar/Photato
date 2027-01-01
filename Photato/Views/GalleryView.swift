@@ -733,8 +733,11 @@ struct GalleryView: View {
         }
         .background(Color.white)
         .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-        .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
-        .shadow(color: .black.opacity(0.18), radius: 18, y: 10)
+        .background {
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(Color.white)
+                .shadow(color: .black.opacity(0.18), radius: 16, y: 9)
+        }
     }
 
     private func tileAccessibilityLabel(_ item: FramedPhoto) -> String {
@@ -763,7 +766,11 @@ private struct GalleryPostStackCard: View {
                         cacheKey: "\(third.id.uuidString)-\(third.updatedAt.timeIntervalSince1970)"
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-                    .shadow(color: .black.opacity(0.10), radius: 6, y: 3)
+                    .background {
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(Color.white)
+                            .shadow(color: .black.opacity(0.10), radius: 5, y: 2)
+                    }
                     .scaleEffect(0.93)
                     .rotationEffect(.degrees(isHovering ? -7.5 : -4.5))
                     .offset(x: isHovering ? -8 : -4, y: 2)
@@ -776,7 +783,11 @@ private struct GalleryPostStackCard: View {
                         cacheKey: "\(second.id.uuidString)-\(second.updatedAt.timeIntervalSince1970)"
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-                    .shadow(color: .black.opacity(0.12), radius: 7, y: 3)
+                    .background {
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(Color.white)
+                            .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
+                    }
                     .scaleEffect(0.95)
                     .rotationEffect(.degrees(isHovering ? 8 : 5))
                     .offset(x: isHovering ? 8 : 4, y: 1)
@@ -843,45 +854,63 @@ private struct DecorativeMiniMat: View {
         }
         .background(Color.white)
         .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-        .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
-        .shadow(color: .black.opacity(0.16), radius: 14, y: 8)
+        .background {
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(Color.white)
+                .shadow(color: .black.opacity(0.16), radius: 12, y: 7)
+        }
         .accessibilityHidden(true)
     }
 }
 
-/// White-matted print tile with soft per-photo ambient glow extracted asynchronously from its thumbnail.
+/// White-matted print tile with zero-blur radial ambient glow and hardware solid-rect shadow.
 private struct GalleryPrintCard: View {
     let url: URL
     let cacheKey: String
 
-    @State private var aura: PhotoAuraPalette = .neutralWarm
+    @State private var aura: PhotoAuraPalette
     @Environment(\.colorScheme) private var colorScheme
 
+    init(url: URL, cacheKey: String) {
+        self.url = url
+        self.cacheKey = cacheKey
+        _aura = State(initialValue: ThumbnailCache.shared.aura(forKey: cacheKey) ?? .neutralWarm)
+    }
+
     var body: some View {
+        let activeAura = ThumbnailCache.shared.aura(forKey: cacheKey) ?? aura
+
         ZStack {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [aura.primary.swiftUIColor, aura.secondary.swiftUIColor],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .padding(10)
-                .blur(radius: 16)
-                .opacity(colorScheme == .dark ? 0.34 : 0.38)
-                .offset(y: 6)
+            // Soft radial ambient glow (zero off-screen Gaussian blur pass)
+            RadialGradient(
+                colors: [
+                    activeAura.primary.swiftUIColor.opacity(colorScheme == .dark ? 0.30 : 0.34),
+                    activeAura.secondary.swiftUIColor.opacity(colorScheme == .dark ? 0.14 : 0.16),
+                    .clear
+                ],
+                center: .center,
+                startRadius: 12,
+                endRadius: 120
+            )
+            .padding(-10)
+            .offset(y: 6)
+            .allowsHitTesting(false)
 
             ThumbnailImageView(url: url, cacheKey: cacheKey)
                 .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-                .shadow(color: .black.opacity(0.07), radius: 2, y: 1)
-                .shadow(color: .black.opacity(0.14), radius: 10, y: 5)
+                .background {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(Color.white)
+                        .shadow(color: .black.opacity(0.14), radius: 9, y: 4)
+                }
         }
         .task(id: cacheKey) {
-            let extracted = await Task.detached(priority: .utility) {
-                PhotoAuraPalette.extract(fromFileURL: url)
-            }.value
-            if let extracted {
+            if let cached = ThumbnailCache.shared.aura(forKey: cacheKey) {
+                if aura != cached { aura = cached }
+                return
+            }
+            let loaded = await ThumbnailCache.load(url: url, cacheKey: cacheKey)
+            if let extracted = loaded.aura {
                 aura = extracted
             }
         }

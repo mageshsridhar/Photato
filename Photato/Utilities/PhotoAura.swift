@@ -189,6 +189,7 @@ struct AmbientPhotoAuraBackground: View {
                 endRadius: 420
             )
         }
+        .drawingGroup()
         .ignoresSafeArea()
         .allowsHitTesting(false)
     }

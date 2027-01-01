@@ -279,11 +279,13 @@ private struct ExifFormFields: View {
     var body: some View {
         Section("Camera") {
             LabeledContent("Device") {
-                TextField("Camera or iPhone", text: $metadata.device)
+                TextField("Device", text: $metadata.device, prompt: Text("Camera or iPhone"))
+                    .labelsHidden()
                     .multilineTextAlignment(.trailing)
             }
             LabeledContent("Lens") {
-                TextField("e.g. 35mm", text: $metadata.lens)
+                TextField("Lens", text: $metadata.lens, prompt: Text("e.g. 35mm"))
+                    .labelsHidden()
                     .multilineTextAlignment(.trailing)
             }
 
@@ -295,19 +297,23 @@ private struct ExifFormFields: View {
                 Label("Phone", systemImage: "iphone").tag(DeviceKind.phone)
             }
             .pickerStyle(.segmented)
+            .labelsHidden()
         }
 
         Section("Exposure") {
             LabeledContent("Aperture") {
-                TextField("e.g. ƒ/2.0", text: $metadata.aperture)
+                TextField("Aperture", text: $metadata.aperture, prompt: Text("e.g. ƒ/2.0"))
+                    .labelsHidden()
                     .multilineTextAlignment(.trailing)
             }
             LabeledContent("Shutter") {
-                TextField("e.g. 1/1250s", text: $metadata.shutterSpeed)
+                TextField("Shutter", text: $metadata.shutterSpeed, prompt: Text("e.g. 1/1250s"))
+                    .labelsHidden()
                     .multilineTextAlignment(.trailing)
             }
             LabeledContent("ISO") {
-                TextField("e.g. ISO 100", text: $metadata.iso)
+                TextField("ISO", text: $metadata.iso, prompt: Text("e.g. ISO 100"))
+                    .labelsHidden()
                     .multilineTextAlignment(.trailing)
             }
         }

@@ -128,7 +128,38 @@ enum PhotatoMotion {
     }
 }
 
-/// Soft radial ambient color wash rendered behind the white-matted print.
+/// Reusable centered Liquid Glass HUD shown while loading or framing multiple photographs.
+struct ImportProgressOverlay: View {
+    let message: String
+    let fraction: Double?
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.14)
+                .ignoresSafeArea()
+
+            VStack(spacing: 12) {
+                if let fraction {
+                    ProgressView(value: fraction, total: 1.0)
+                        .progressViewStyle(.linear)
+                        .frame(width: 180)
+                } else {
+                    ProgressView()
+                }
+
+                Text(message)
+                    .font(.subheadline.weight(.medium).monospacedDigit())
+                    .foregroundStyle(.primary)
+            }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 18)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(message)
+    }
+}
+
 struct AmbientPhotoAuraBackground: View {
     let palette: PhotoAuraPalette
     @Environment(\.colorScheme) private var colorScheme

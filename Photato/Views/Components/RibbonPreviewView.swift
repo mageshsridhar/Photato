@@ -69,28 +69,28 @@ struct RibbonPreviewView: View {
         let imageSize = CGSize(width: CGFloat(image.width), height: CGFloat(image.height))
         let drawRect = crop.imageDrawRect(imageSize: imageSize, in: localViewport)
 
-        ZStack(alignment: .topLeading) {
-            Color(white: 0.1)
-
-            Image(decorative: image, scale: 1.0)
-                .resizable()
-                .interpolation(.high)
-                .frame(width: drawRect.width, height: drawRect.height)
-                .offset(x: drawRect.minX, y: drawRect.minY)
-
-            // Subtle rule-of-thirds overlay shown ONLY while actively panning or zooming
-            RuleOfThirdsGrid()
-                .stroke(.white.opacity(0.45), lineWidth: 0.75)
-                .overlay(Rectangle().stroke(.white.opacity(0.55), lineWidth: 1))
-                .opacity(isInteracting ? 1 : 0)
-                .animation(.easeOut(duration: PhotatoMotion.quick), value: isInteracting)
-        }
-        .frame(width: layout.photoRect.width, height: layout.photoRect.height)
-        .clipped()
-        .overlay(
-            Rectangle()
-                .strokeBorder(palette.photoOutline.swiftUIColor, lineWidth: 1)
-        )
+        Color(white: 0.1)
+            .frame(width: layout.photoRect.width, height: layout.photoRect.height)
+            .overlay(alignment: .topLeading) {
+                Image(decorative: image, scale: 1.0)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: drawRect.width, height: drawRect.height)
+                    .offset(x: drawRect.minX, y: drawRect.minY)
+            }
+            .overlay {
+                // Subtle rule-of-thirds overlay shown ONLY while actively panning or zooming
+                RuleOfThirdsGrid()
+                    .stroke(.white.opacity(0.45), lineWidth: 0.75)
+                    .overlay(Rectangle().stroke(.white.opacity(0.55), lineWidth: 1))
+                    .opacity(isInteracting ? 1 : 0)
+                    .animation(.easeOut(duration: PhotatoMotion.quick), value: isInteracting)
+            }
+            .clipped()
+            .overlay(
+                Rectangle()
+                    .strokeBorder(palette.photoOutline.swiftUIColor, lineWidth: 1)
+            )
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 1)

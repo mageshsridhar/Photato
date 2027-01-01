@@ -111,9 +111,11 @@ struct GalleryView: View {
             }
 
             if store.isImportingBatch {
-                importingBadge
-                    .padding(.bottom, 24)
-                    .transition(.opacity)
+                ImportProgressOverlay(
+                    message: store.importProgressMessage ?? "Importing photos…",
+                    fraction: store.importProgressFraction
+                )
+                .transition(.opacity)
             }
         }
         .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: isSelecting)
@@ -165,12 +167,15 @@ struct GalleryView: View {
             let captured = newItems
             pickerItems = []
             Task {
+                store.updateImportProgress(completed: 0, total: captured.count, verb: "Loading")
                 var loaded: [Data] = []
-                for item in captured {
+                for (idx, item) in captured.enumerated() {
+                    store.updateImportProgress(completed: idx, total: captured.count, verb: "Loading")
                     if let data = try? await item.loadTransferable(type: Data.self) {
                         loaded.append(data)
                     }
                 }
+                store.finishImportProgress()
                 handleImportedData(loaded)
             }
         }
@@ -180,15 +185,23 @@ struct GalleryView: View {
             allowsMultipleSelection: true
         ) { result in
             if case .success(let urls) = result {
-                let loaded = store.readDataFromURLs(urls)
-                handleImportedData(loaded)
+                Task {
+                    store.updateImportProgress(completed: 0, total: urls.count, verb: "Loading")
+                    let loaded = store.readDataFromURLs(urls)
+                    store.finishImportProgress()
+                    handleImportedData(loaded)
+                }
             }
         }
         .dropDestination(for: URL.self) { urls, _ in
             guard !urls.isEmpty else { return false }
-            let loaded = store.readDataFromURLs(urls)
-            handleImportedData(loaded)
-            return !loaded.isEmpty
+            Task {
+                store.updateImportProgress(completed: 0, total: urls.count, verb: "Loading")
+                let loaded = store.readDataFromURLs(urls)
+                store.finishImportProgress()
+                handleImportedData(loaded)
+            }
+            return true
         }
         .alert("Name Your Post", isPresented: $isShowingNewPostAlert) {
             TextField("e.g. Coastal Dusk", text: $draftPostName)
@@ -342,17 +355,6 @@ struct GalleryView: View {
         .padding(.vertical, 10)
         .glassEffect(.regular, in: .capsule)
         .frame(maxWidth: 440)
-    }
-
-    private var importingBadge: some View {
-        HStack(spacing: 10) {
-            ProgressView().controlSize(.small)
-            Text("Creating Post…")
-                .font(.footnote.weight(.medium))
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .glassEffect(.regular, in: .capsule)
     }
 
     private var galleryBackground: some View {

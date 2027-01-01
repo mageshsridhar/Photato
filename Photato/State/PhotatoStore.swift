@@ -124,6 +124,8 @@ final class PhotatoStore {
 
     var isLoadingPhoto = false
     var isImportingBatch = false
+    var importProgressMessage: String?
+    var importProgressFraction: Double?
     var isExporting = false
     var didJustSave = false
     var saveFeedbackCount = 0
@@ -229,20 +231,39 @@ final class PhotatoStore {
         await importPhoto(data: data)
     }
 
+    func updateImportProgress(completed: Int, total: Int, verb: String) {
+        isImportingBatch = true
+        if total <= 1 {
+            importProgressMessage = "\(verb) photo…"
+            importProgressFraction = nil
+        } else {
+            let shown = min(completed + 1, total)
+            importProgressMessage = "\(verb) \(shown) of \(total) photos…"
+            importProgressFraction = Double(completed) / Double(total)
+        }
+    }
+
+    func finishImportProgress() {
+        isImportingBatch = false
+        importProgressMessage = nil
+        importProgressFraction = nil
+    }
+
     /// Imports multiple photos at once, saves each with EXIF + white-mat thumbnail, groups them into a named Post, and opens it.
     @discardableResult
     func importBatchIntoNewPost(dataList: [Data], name: String) async -> PhotoPost? {
         guard !dataList.isEmpty else { return nil }
-        isImportingBatch = true
         isLoadingPhoto = true
         errorMessage = nil
+        updateImportProgress(completed: 0, total: dataList.count, verb: "Framing")
         defer {
-            isImportingBatch = false
+            finishImportProgress()
             isLoadingPhoto = false
         }
 
         var savedIDs: [UUID] = []
-        for data in dataList {
+        for (idx, data) in dataList.enumerated() {
+            updateImportProgress(completed: idx, total: dataList.count, verb: "Framing")
             guard let loaded = await PhotoWork.decode(data: data) else { continue }
             let thumb = await PhotoWork.renderThumbnail(
                 originalData: loaded.originalData,
@@ -279,12 +300,13 @@ final class PhotatoStore {
     func appendPhotosToActivePost(dataList: [Data]) async {
         guard let postID = activePostID, !dataList.isEmpty else { return }
         await persistActiveSlideSilently()
-        isImportingBatch = true
         errorMessage = nil
-        defer { isImportingBatch = false }
+        updateImportProgress(completed: 0, total: dataList.count, verb: "Adding")
+        defer { finishImportProgress() }
 
         var addedIDs: [UUID] = []
-        for data in dataList {
+        for (idx, data) in dataList.enumerated() {
+            updateImportProgress(completed: idx, total: dataList.count, verb: "Adding")
             guard let loaded = await PhotoWork.decode(data: data) else { continue }
             let thumb = await PhotoWork.renderThumbnail(
                 originalData: loaded.originalData,

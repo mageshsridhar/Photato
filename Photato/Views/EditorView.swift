@@ -76,8 +76,17 @@ struct EditorView: View {
                     .padding(.bottom, usesInspectorSidebar ? (store.isEditingPost ? 84 : 24) : 74)
                     .transition(.opacity.combined(with: reduceMotion ? .identity : .move(edge: .bottom)))
             }
+
+            if store.isImportingBatch {
+                ImportProgressOverlay(
+                    message: store.importProgressMessage ?? "Importing photos…",
+                    fraction: store.importProgressFraction
+                )
+                .transition(.opacity)
+            }
         }
         .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.statusMessage)
+        .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.isImportingBatch)
         .sensoryFeedback(.success, trigger: store.saveFeedbackCount)
         .onChange(of: store.saveFeedbackCount) { _, _ in
             guard !reduceMotion else { return }
@@ -96,13 +105,19 @@ struct EditorView: View {
             let captured = newItems
             appendPickerItems = []
             Task {
+                store.updateImportProgress(completed: 0, total: captured.count, verb: "Loading")
                 var loaded: [Data] = []
-                for item in captured {
+                for (idx, item) in captured.enumerated() {
+                    store.updateImportProgress(completed: idx, total: captured.count, verb: "Loading")
                     if let data = try? await item.loadTransferable(type: Data.self) {
                         loaded.append(data)
                     }
                 }
-                await store.appendPhotosToActivePost(dataList: loaded)
+                if loaded.isEmpty {
+                    store.finishImportProgress()
+                } else {
+                    await store.appendPhotosToActivePost(dataList: loaded)
+                }
             }
         }
         .onAppear {

@@ -467,22 +467,12 @@ struct EditorView: View {
                 Button {
                     Task { await store.saveToGallery() }
                 } label: {
-                    HStack(spacing: 5) {
-                        if store.didJustSave {
-                            Image(systemName: "checkmark")
-                                .font(.subheadline.weight(.bold))
-                        }
-                        Text(store.didJustSave ? "Saved" : "Save")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 30)
-                    .contentTransition(.interpolate)
+                    SaveActionLabel(didJustSave: store.didJustSave, reduceMotion: reduceMotion)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 30)
                 }
                 .buttonStyle(.glassProminent)
-                .tint(store.didJustSave ? .green : .accentColor)
                 .buttonBorderShape(.capsule)
-                .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.didJustSave)
                 .keyboardShortcut("s", modifiers: .command)
                 .accessibilityIdentifier("saveToGalleryButton")
             }
@@ -815,45 +805,26 @@ private struct ExifInspectorView: View {
                 Button {
                     Task { await store.saveToGallery() }
                 } label: {
-                    HStack(spacing: 5) {
-                        if store.didJustSave {
-                            Image(systemName: "checkmark")
-                                .font(.subheadline.weight(.bold))
-                        }
-                        Text(store.didJustSave ? "Saved" : "Save")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 38)
-                    .contentShape(Capsule())
-                    .glassEffect(.regular.tint(store.didJustSave ? .green : .accentColor).interactive(), in: .capsule)
-                    .contentTransition(.interpolate)
+                    SaveActionLabel(didJustSave: store.didJustSave, reduceMotion: reduceMotion)
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 38)
+                        .contentShape(Capsule())
+                        .glassEffect(.regular.tint(.accentColor).interactive(), in: .capsule)
                 }
                 .buttonStyle(.plain)
-                .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.didJustSave)
                 .keyboardShortcut("s", modifiers: .command)
                 .accessibilityIdentifier("saveToGalleryButton")
                 #else
                 Button {
                     Task { await store.saveToGallery() }
                 } label: {
-                    HStack(spacing: 5) {
-                        if store.didJustSave {
-                            Image(systemName: "checkmark")
-                                .font(.subheadline.weight(.bold))
-                        }
-                        Text(store.didJustSave ? "Saved" : "Save")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 32)
-                    .contentTransition(.interpolate)
+                    SaveActionLabel(didJustSave: store.didJustSave, reduceMotion: reduceMotion)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 32)
                 }
                 .buttonStyle(.glassProminent)
-                .tint(store.didJustSave ? .green : .accentColor)
                 .buttonBorderShape(.capsule)
-                .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.didJustSave)
                 .keyboardShortcut("s", modifiers: .command)
                 .accessibilityIdentifier("saveToGalleryButton")
                 #endif
@@ -862,6 +833,30 @@ private struct ExifInspectorView: View {
         .padding(.horizontal, 16)
         .padding(.top, 12)
         .padding(.bottom, 16)
+    }
+}
+
+private struct SaveActionLabel: View {
+    let didJustSave: Bool
+    let reduceMotion: Bool
+
+    var body: some View {
+        ZStack {
+            Text("Save")
+                .font(.subheadline.weight(.semibold))
+                .opacity(didJustSave ? 0 : 1)
+                .scaleEffect(didJustSave && !reduceMotion ? 0.88 : 1)
+
+            HStack(spacing: 5) {
+                Image(systemName: "checkmark")
+                    .font(.subheadline.weight(.bold))
+                Text("Saved")
+                    .font(.subheadline.weight(.semibold))
+            }
+            .opacity(didJustSave ? 1 : 0)
+            .scaleEffect(didJustSave || reduceMotion ? 1 : 0.88)
+        }
+        .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: didJustSave)
     }
 }
 

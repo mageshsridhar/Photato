@@ -124,6 +124,7 @@ final class PhotatoStore {
 
     var isLoadingPhoto = false
     var isImportingBatch = false
+    var isSaving = false
     var importProgressMessage: String?
     var importProgressFraction: Double?
     var isExporting = false
@@ -394,7 +395,10 @@ final class PhotatoStore {
     // MARK: - Saving & Post Management
 
     func saveToGallery() async {
-        guard let originalData else { return }
+        guard let originalData, !isSaving else { return }
+        isSaving = true
+        defer { isSaving = false }
+
         let thumb = await PhotoWork.renderThumbnail(
             originalData: originalData,
             metadata: metadata,

@@ -21,6 +21,7 @@ struct EditorView: View {
     @State private var isShowingRenamePostAlert = false
     @State private var renamePostDraft = ""
     @State private var pendingDeleteSlide: FramedPhoto?
+    @State private var slideDirection: Int = 1
 
     private var usesInspectorSidebar: Bool {
         #if os(macOS)
@@ -30,50 +31,86 @@ struct EditorView: View {
         #endif
     }
 
+    private var slideTransition: AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        let insertionEdge: Edge = slideDirection >= 0 ? .trailing : .leading
+        let removalEdge: Edge = slideDirection >= 0 ? .leading : .trailing
+        return .asymmetric(
+            insertion: .move(edge: insertionEdge).combined(with: .opacity),
+            removal: .move(edge: removalEdge).combined(with: .opacity)
+        )
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             AmbientPhotoAuraBackground(palette: store.activeAura)
                 .animation(PhotatoMotion.spring(reduceMotion: reduceMotion, expressive: true), value: store.activeAura)
 
-            VStack(spacing: usesInspectorSidebar ? 12 : 14) {
-                if store.isLoadingPhoto && store.previewImage == nil {
-                    loadingSkeleton
-                } else if let previewImage = store.previewImage {
-                    RibbonPreviewView(
-                        image: previewImage,
-                        metadata: store.metadata,
-                        mat: .white,
-                        crop: $store.crop
-                    )
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 3, style: .continuous)
-                            .fill(Color.white)
-                            .opacity(shutterFlashOpacity)
-                            .allowsHitTesting(false)
-                    }
-                    .frame(maxWidth: usesInspectorSidebar ? .infinity : 460, maxHeight: .infinity)
-                    .padding(.horizontal, usesInspectorSidebar ? 28 : 18)
-                    .padding(.top, usesInspectorSidebar ? 10 : 4)
-                    .padding(.bottom, usesInspectorSidebar && !store.isEditingPost ? 20 : 0)
+            HStack(spacing: 0) {
+                VStack(spacing: usesInspectorSidebar ? 12 : 14) {
+                    if store.isLoadingPhoto && store.previewImage == nil {
+                        loadingSkeleton
+                    } else if let previewImage = store.previewImage {
+                        ZStack {
+                            RibbonPreviewView(
+                                image: previewImage,
+                                metadata: store.metadata,
+                                mat: .white,
+                                crop: $store.crop
+                            )
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                    .fill(Color.white)
+                                    .opacity(shutterFlashOpacity)
+                                    .allowsHitTesting(false)
+                            }
+                            .frame(maxWidth: usesInspectorSidebar ? .infinity : 460, maxHeight: .infinity)
+                            .padding(.horizontal, usesInspectorSidebar ? 28 : 18)
+                            .padding(.top, usesInspectorSidebar ? 10 : 4)
+                            .padding(.bottom, usesInspectorSidebar && !store.isEditingPost ? 20 : 0)
+                            .id(store.activeItemID)
+                            .transition(slideTransition)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
+                        .animation(PhotatoMotion.spring(reduceMotion: reduceMotion, expressive: true), value: store.activeItemID)
 
-                    if store.isEditingPost {
-                        postFilmstrip
-                            .padding(.horizontal, 18)
-                            .padding(.bottom, usesInspectorSidebar ? 14 : 0)
-                    }
+                        if store.isEditingPost {
+                            postFilmstrip
+                                .padding(.horizontal, 18)
+                                .padding(.bottom, usesInspectorSidebar ? 16 : 0)
+                        }
 
-                    if !usesInspectorSidebar {
-                        bottomActionBar
-                            .padding(.horizontal, 20)
-                            .padding(.bottom, 10)
+                        if !usesInspectorSidebar {
+                            bottomActionBar
+                                .padding(.horizontal, 20)
+                                .padding(.bottom, 10)
+                        }
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if usesInspectorSidebar && store.hasPhoto && isShowingInspector {
+                    ExifInspectorView(
+                        store: store,
+                        reduceMotion: reduceMotion,
+                        onExportCurrentFile: triggerFileExport,
+                        onExportPostFolder: { isShowingFolderExporter = true }
+                    )
+                    .frame(width: 304)
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .shadow(color: .black.opacity(0.14), radius: 22, y: 10)
+                    .padding(.trailing, 16)
+                    .padding(.vertical, 14)
+                    .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+                }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(PhotatoMotion.spring(reduceMotion: reduceMotion, expressive: true), value: isShowingInspector)
 
             if let status = store.statusMessage {
                 statusToast(status)
-                    .padding(.bottom, usesInspectorSidebar ? (store.isEditingPost ? 84 : 24) : 74)
+                    .padding(.bottom, usesInspectorSidebar ? (store.isEditingPost ? 88 : 24) : 74)
                     .transition(.opacity.combined(with: reduceMotion ? .identity : .move(edge: .bottom)))
             }
 
@@ -173,22 +210,6 @@ struct EditorView: View {
                 .presentationDetents([.fraction(0.62), .large])
                 .presentationDragIndicator(.visible)
         }
-        .inspector(isPresented: Binding(
-            get: { usesInspectorSidebar && store.hasPhoto && isShowingInspector },
-            set: { newValue in
-                if usesInspectorSidebar {
-                    isShowingInspector = newValue
-                }
-            }
-        )) {
-            ExifInspectorView(
-                store: store,
-                reduceMotion: reduceMotion,
-                onExportCurrentFile: triggerFileExport,
-                onExportPostFolder: { isShowingFolderExporter = true }
-            )
-            .inspectorColumnWidth(min: 270, ideal: 310, max: 360)
-        }
         .fileExporter(
             isPresented: $isShowingFileExporter,
             document: exportDocument,
@@ -272,88 +293,134 @@ struct EditorView: View {
         }
     }
 
+    private func navigateToSlide(index: Int, id: UUID) {
+        slideDirection = index >= store.activeSlideIndex ? 1 : -1
+        Task { await store.switchSlide(to: id) }
+    }
+
+    private func stepSlide(by delta: Int) {
+        let items = store.activePostItems
+        let nextIndex = store.activeSlideIndex + delta
+        guard items.indices.contains(nextIndex) else { return }
+        navigateToSlide(index: nextIndex, id: items[nextIndex].id)
+    }
+
     /// Compact translucent carousel filmstrip for navigating, reordering, and adding photos in a Post.
     private var postFilmstrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(Array(store.activePostItems.enumerated()), id: \.element.id) { index, item in
-                    let isSelected = item.id == store.activeItemID
-                    Button {
-                        Task { await store.switchSlide(to: item.id) }
-                    } label: {
-                        ThumbnailImageView(
-                            url: store.galleryStore.thumbnailURL(for: item),
-                            cacheKey: "\(item.id.uuidString)-\(item.updatedAt.timeIntervalSince1970)"
-                        )
-                        .frame(width: 34, height: 45)
-                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .strokeBorder(isSelected ? Color.accentColor : Color.black.opacity(0.10), lineWidth: isSelected ? 2 : 0.75)
-                        }
-                        .scaleEffect(isSelected ? 1.06 : 0.96)
-                        .opacity(isSelected ? 1.0 : 0.72)
-                        .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: isSelected)
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu {
-                        if index > 0 {
-                            Button {
-                                store.moveSlideInActivePost(id: item.id, offset: -1)
-                            } label: {
-                                Label("Move Earlier", systemImage: "arrow.left")
-                            }
-                        }
-
-                        if index < store.activePostItems.count - 1 {
-                            Button {
-                                store.moveSlideInActivePost(id: item.id, offset: 1)
-                            } label: {
-                                Label("Move Later", systemImage: "arrow.right")
-                            }
-                        }
-
-                        Divider()
-
-                        Button {
-                            Task { await store.removeSlideFromActivePost(id: item.id) }
-                        } label: {
-                            Label("Remove from Post", systemImage: "minus.circle")
-                        }
-
-                        Button(role: .destructive) {
-                            pendingDeleteSlide = item
-                        } label: {
-                            Label("Delete Photo", systemImage: "trash")
-                        }
-                    }
-                    .accessibilityLabel("Slide \(index + 1) of \(store.activePostItems.count)")
+        HStack(spacing: 8) {
+            if store.activePostItems.count > 1 {
+                Button {
+                    stepSlide(by: -1)
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.footnote.weight(.semibold))
+                        .frame(width: 28, height: 28)
+                        .contentShape(Circle())
                 }
-
-                PhotosPicker(
-                    selection: $appendPickerItems,
-                    maxSelectionCount: 20,
-                    selectionBehavior: .ordered,
-                    matching: .images,
-                    photoLibrary: .shared()
-                ) {
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .strokeBorder(Color.secondary.opacity(0.45), style: StrokeStyle(lineWidth: 1.2, dash: [3, 3]))
-                        .frame(width: 34, height: 45)
-                        .overlay {
-                            Image(systemName: "plus")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                        }
-                }
-                .accessibilityLabel("Add Photos to Post")
-                .accessibilityIdentifier("appendToPostButton")
+                .buttonStyle(.plain)
+                .foregroundStyle(store.activeSlideIndex > 0 ? .primary : .quaternary)
+                .disabled(store.activeSlideIndex <= 0)
+                .keyboardShortcut(.leftArrow, modifiers: [])
+                .accessibilityLabel("Previous Slide")
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Array(store.activePostItems.enumerated()), id: \.element.id) { index, item in
+                        let isSelected = item.id == store.activeItemID
+                        Button {
+                            navigateToSlide(index: index, id: item.id)
+                        } label: {
+                            ThumbnailImageView(
+                                url: store.galleryStore.thumbnailURL(for: item),
+                                cacheKey: "\(item.id.uuidString)-\(item.updatedAt.timeIntervalSince1970)"
+                            )
+                            .frame(width: 34, height: 45)
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .strokeBorder(isSelected ? Color.accentColor : Color.black.opacity(0.10), lineWidth: isSelected ? 2 : 0.75)
+                            }
+                            .scaleEffect(isSelected ? 1.06 : 0.96)
+                            .opacity(isSelected ? 1.0 : 0.72)
+                            .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: isSelected)
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            if index > 0 {
+                                Button {
+                                    store.moveSlideInActivePost(id: item.id, offset: -1)
+                                } label: {
+                                    Label("Move Earlier", systemImage: "arrow.left")
+                                }
+                            }
+
+                            if index < store.activePostItems.count - 1 {
+                                Button {
+                                    store.moveSlideInActivePost(id: item.id, offset: 1)
+                                } label: {
+                                    Label("Move Later", systemImage: "arrow.right")
+                                }
+                            }
+
+                            Divider()
+
+                            Button {
+                                Task { await store.removeSlideFromActivePost(id: item.id) }
+                            } label: {
+                                Label("Remove from Post", systemImage: "minus.circle")
+                            }
+
+                            Button(role: .destructive) {
+                                pendingDeleteSlide = item
+                            } label: {
+                                Label("Delete Photo", systemImage: "trash")
+                            }
+                        }
+                        .accessibilityLabel("Slide \(index + 1) of \(store.activePostItems.count)")
+                    }
+
+                    PhotosPicker(
+                        selection: $appendPickerItems,
+                        maxSelectionCount: 20,
+                        selectionBehavior: .ordered,
+                        matching: .images,
+                        photoLibrary: .shared()
+                    ) {
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .strokeBorder(Color.secondary.opacity(0.45), style: StrokeStyle(lineWidth: 1.2, dash: [3, 3]))
+                            .frame(width: 34, height: 45)
+                            .overlay {
+                                Image(systemName: "plus")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                    }
+                    .accessibilityLabel("Add Photos to Post")
+                    .accessibilityIdentifier("appendToPostButton")
+                }
+                .padding(.vertical, 7)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+
+            if store.activePostItems.count > 1 {
+                Button {
+                    stepSlide(by: 1)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .frame(width: 28, height: 28)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(store.activeSlideIndex < store.activePostItems.count - 1 ? .primary : .quaternary)
+                .disabled(store.activeSlideIndex >= store.activePostItems.count - 1)
+                .keyboardShortcut(.rightArrow, modifiers: [])
+                .accessibilityLabel("Next Slide")
+            }
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.horizontal, 10)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .frame(maxWidth: 460)
     }
 
@@ -631,10 +698,10 @@ private struct ExifInspectorView: View {
         #if os(macOS)
         .formStyle(.grouped)
         #endif
+        .scrollContentBackground(.hidden)
         .safeAreaInset(edge: .bottom) {
             sidebarActionFooter
         }
-        .navigationTitle("EXIF")
     }
 
     private var sidebarActionFooter: some View {

@@ -12,6 +12,7 @@ nonisolated enum PhotoWork {
         let originalData: Data
         let previewImage: CGImage
         let metadata: PhotoMetadata
+        let aura: PhotoAuraPalette
     }
 
     @concurrent
@@ -20,7 +21,8 @@ nonisolated enum PhotoWork {
             return nil
         }
         let metadata = ExifReader.read(from: data)
-        return LoadedPhoto(originalData: data, previewImage: preview, metadata: metadata)
+        let aura = PhotoAuraPalette.extract(from: preview)
+        return LoadedPhoto(originalData: data, previewImage: preview, metadata: metadata, aura: aura)
     }
 
     @concurrent
@@ -89,17 +91,21 @@ final class PhotatoStore {
     var activeItemID: UUID?
     var originalData: Data?
     var previewImage: CGImage?
+    var activeAura: PhotoAuraPalette = .neutralWarm
     var metadata: PhotoMetadata = .empty
     var crop: CropState = .identity
     var mat: MatStyle = .white
 
     var isLoadingPhoto = false
     var isExporting = false
+    var didJustSave = false
+    var saveFeedbackCount = 0
     var statusMessage: String?
     var errorMessage: String?
     var shareFileURL: URL?
 
     private var statusTask: Task<Void, Never>?
+    private var savedBadgeTask: Task<Void, Never>?
 
     init(galleryStore: GalleryStore = GalleryStore(rootURL: GalleryStore.defaultRootURL())) {
         self.galleryStore = galleryStore
@@ -127,8 +133,10 @@ final class PhotatoStore {
         activeItemID = nil
         originalData = loaded.originalData
         previewImage = loaded.previewImage
+        activeAura = loaded.aura
         metadata = loaded.metadata
         crop = .identity
+        didJustSave = false
         shareFileURL = nil
     }
 
@@ -164,9 +172,11 @@ final class PhotatoStore {
             activeItemID = item.id
             originalData = data
             previewImage = loaded.previewImage
+            activeAura = loaded.aura
             metadata = item.metadata
             crop = item.crop
-            mat = item.mat
+            mat = .white
+            didJustSave = false
             shareFileURL = nil
         } catch {
             errorMessage = "Saved photo file could not be read."
@@ -195,9 +205,21 @@ final class PhotatoStore {
                 activeItemID = saved.id
             }
             reloadGallery()
-            showStatus("Saved to Gallery")
+            triggerSavedCelebration()
         } catch {
             errorMessage = "Could not save to gallery."
+        }
+    }
+
+    private func triggerSavedCelebration() {
+        saveFeedbackCount += 1
+        savedBadgeTask?.cancel()
+        didJustSave = true
+        savedBadgeTask = Task {
+            try? await Task.sleep(for: .seconds(1.6))
+            if !Task.isCancelled {
+                didJustSave = false
+            }
         }
     }
 

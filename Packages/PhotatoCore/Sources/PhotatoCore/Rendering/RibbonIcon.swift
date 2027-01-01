@@ -15,11 +15,11 @@ public enum RibbonIcon: String, CaseIterable, Sendable {
     public var viewBox: CGRect {
         switch self {
         case .phone:    CGRect(x: 3.6, y: 1.0, width: 8.8, height: 14.0)
-        case .camera:   CGRect(x: 0.6, y: 2.8, width: 14.8, height: 11.4)
+        case .camera:   CGRect(x: 0.6, y: 3.1, width: 14.8, height: 10.8)
         case .lens:     CGRect(x: 1.6, y: 1.6, width: 12.8, height: 12.8)
         case .aperture: CGRect(x: 1.4, y: 1.4, width: 13.2, height: 13.2)
         case .shutter:  CGRect(x: 2.1, y: 1.3, width: 11.8, height: 13.4)
-        case .iso:      CGRect(x: 1.0, y: 2.7, width: 14.0, height: 10.6)
+        case .iso:      CGRect(x: 1.6, y: 1.6, width: 12.8, height: 12.8)
         }
     }
 
@@ -36,7 +36,7 @@ public enum RibbonIcon: String, CaseIterable, Sendable {
         case .lens:     1.09
         case .aperture: 1.09
         case .shutter:  1.12
-        case .iso:      0.98
+        case .iso:      1.04
         }
     }
 
@@ -107,29 +107,19 @@ public enum RibbonIcon: String, CaseIterable, Sendable {
             raw.addLine(to: CGPoint(x: 8.0, y: 3.6))
 
         case .iso:
-            raw.addRoundedRect(in: CGRect(x: 1.8, y: 3.5, width: 12.4, height: 9.0), cornerWidth: 2.0, cornerHeight: 2.0)
-            // I
-            raw.move(to: CGPoint(x: 4.6, y: 6.3))
-            raw.addLine(to: CGPoint(x: 4.6, y: 9.7))
-            // S
-            raw.move(to: CGPoint(x: 8.6, y: 6.6))
-            raw.addCurve(
-                to: CGPoint(x: 6.8, y: 7.4),
-                control1: CGPoint(x: 7.8, y: 6.1),
-                control2: CGPoint(x: 6.8, y: 6.6)
-            )
-            raw.addCurve(
-                to: CGPoint(x: 8.8, y: 8.8),
-                control1: CGPoint(x: 6.8, y: 8.2),
-                control2: CGPoint(x: 8.8, y: 7.9)
-            )
-            raw.addCurve(
-                to: CGPoint(x: 6.7, y: 9.3),
-                control1: CGPoint(x: 8.8, y: 9.6),
-                control2: CGPoint(x: 7.6, y: 9.9)
-            )
-            // O
-            raw.addEllipse(in: CGRect(x: 9.9, y: 6.4, width: 3.0, height: 3.2))
+            // Classic +/− exposure/ISO sensitivity box
+            raw.addRoundedRect(in: CGRect(x: 2.3, y: 2.3, width: 11.4, height: 11.4), cornerWidth: 2.3, cornerHeight: 2.3)
+            // Diagonal divider
+            raw.move(to: CGPoint(x: 12.8, y: 3.2))
+            raw.addLine(to: CGPoint(x: 3.2, y: 12.8))
+            // Plus (+) top-left
+            raw.move(to: CGPoint(x: 4.4, y: 5.8))
+            raw.addLine(to: CGPoint(x: 7.2, y: 5.8))
+            raw.move(to: CGPoint(x: 5.8, y: 4.4))
+            raw.addLine(to: CGPoint(x: 5.8, y: 7.2))
+            // Minus (−) bottom-right
+            raw.move(to: CGPoint(x: 8.9, y: 10.4))
+            raw.addLine(to: CGPoint(x: 11.5, y: 10.4))
         }
 
         let vb = viewBox

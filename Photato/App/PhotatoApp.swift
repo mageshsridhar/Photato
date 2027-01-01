@@ -7,7 +7,7 @@ struct PhotatoApp: App {
             ContentView()
         }
         #if os(macOS)
-        .defaultSize(width: 760, height: 820)
+        .defaultSize(width: 940, height: 800)
         #endif
     }
 }

@@ -7,13 +7,26 @@ struct EditorView: View {
     @Bindable var store: PhotatoStore
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
+
     @State private var isShowingExifSheet = false
+    @State private var isShowingInspector = true
     @State private var isShowingFileExporter = false
     @State private var exportDocument: ExportedJPEGDocument?
 
+    private var usesInspectorSidebar: Bool {
+        #if os(macOS)
+        true
+        #else
+        horizontalSizeClass == .regular
+        #endif
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
-            VStack(spacing: 16) {
+            VStack(spacing: usesInspectorSidebar ? 0 : 16) {
                 if store.isLoadingPhoto {
                     loadingSkeleton
                 } else if let previewImage = store.previewImage {
@@ -23,24 +36,27 @@ struct EditorView: View {
                         mat: .white,
                         crop: $store.crop
                     )
-                    .frame(maxWidth: 460, maxHeight: .infinity)
-                    .padding(.horizontal, 18)
-                    .padding(.top, 6)
+                    .frame(maxWidth: usesInspectorSidebar ? .infinity : 460, maxHeight: .infinity)
+                    .padding(.horizontal, usesInspectorSidebar ? 28 : 18)
+                    .padding(.top, usesInspectorSidebar ? 12 : 6)
+                    .padding(.bottom, usesInspectorSidebar ? 24 : 0)
 
-                    bottomActionBar
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 10)
+                    if !usesInspectorSidebar {
+                        bottomActionBar
+                            .padding(.horizontal, 20)
+                            .padding(.bottom, 10)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if let status = store.statusMessage {
                 statusToast(status)
-                    .padding(.bottom, 74)
+                    .padding(.bottom, usesInspectorSidebar ? 24 : 74)
                     .transition(.opacity.combined(with: reduceMotion ? .identity : .move(edge: .bottom)))
             }
         }
-        .animation(reduceMotion ? .easeOut(duration: 0.16) : .snappy(duration: 0.24, extraBounce: 0), value: store.statusMessage)
+        .animation(reduceMotion ? .easeOut(duration: 0.14) : .snappy(duration: 0.24, extraBounce: 0), value: store.statusMessage)
         .onAppear {
             store.mat = .white
         }
@@ -48,10 +64,40 @@ struct EditorView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .toolbar {
+            if usesInspectorSidebar && store.hasPhoto {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .snappy(duration: 0.24, extraBounce: 0)) {
+                            isShowingInspector.toggle()
+                        }
+                    } label: {
+                        Image(systemName: "sidebar.right")
+                    }
+                    .accessibilityLabel(isShowingInspector ? "Hide Sidebar" : "Show Sidebar")
+                    .accessibilityIdentifier("toggleSidebarButton")
+                }
+            }
+        }
         .sheet(isPresented: $isShowingExifSheet) {
             ExifEditorSheet(metadata: $store.metadata)
                 .presentationDetents([.fraction(0.62), .large])
                 .presentationDragIndicator(.visible)
+        }
+        .inspector(isPresented: Binding(
+            get: { usesInspectorSidebar && store.hasPhoto && isShowingInspector },
+            set: { newValue in
+                if usesInspectorSidebar {
+                    isShowingInspector = newValue
+                }
+            }
+        )) {
+            ExifInspectorView(
+                store: store,
+                reduceMotion: reduceMotion,
+                onExportFile: triggerFileExport
+            )
+            .inspectorColumnWidth(min: 270, ideal: 310, max: 360)
         }
         .fileExporter(
             isPresented: $isShowingFileExporter,
@@ -78,7 +124,16 @@ struct EditorView: View {
         }
     }
 
-    /// Bottom thumb-reachable Liquid Glass bar: EXIF (+ optional Reset / macOS zoom) left, Share + Save right.
+    private func triggerFileExport() {
+        Task {
+            if let data = await store.prepareExportJPEG() {
+                exportDocument = ExportedJPEGDocument(data: data)
+                isShowingFileExporter = true
+            }
+        }
+    }
+
+    /// Bottom thumb-reachable Liquid Glass bar on iPhone (compact width): EXIF (+ optional Reset) left, Share + Save right.
     private var bottomActionBar: some View {
         GlassEffectContainer(spacing: 12) {
             HStack(spacing: 10) {
@@ -90,22 +145,8 @@ struct EditorView: View {
                             .font(.subheadline.weight(.medium))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Edit EXIF Details")
                     .accessibilityIdentifier("editExifButton")
-
-                    #if os(macOS)
-                    Divider().frame(height: 16)
-
-                    HStack(spacing: 6) {
-                        Text(String(format: "%.2f×", store.crop.zoom))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .frame(minWidth: 38, alignment: .leading)
-
-                        Slider(value: $store.crop.zoom, in: CropState.minZoom...CropState.maxZoom)
-                            .frame(width: 110)
-                            .accessibilityLabel("Crop Zoom")
-                    }
-                    #endif
 
                     if store.crop != .identity {
                         Divider().frame(height: 16)
@@ -126,7 +167,7 @@ struct EditorView: View {
                 .padding(.horizontal, 16)
                 .frame(minHeight: 44)
                 .glassEffect(.regular.interactive(), in: .capsule)
-                .animation(reduceMotion ? .easeOut(duration: 0.14) : .snappy(duration: 0.22, extraBounce: 0), value: store.crop != .identity)
+                .animation(reduceMotion ? .easeOut(duration: 0.14) : .snappy(duration: 0.24, extraBounce: 0), value: store.crop != .identity)
 
                 Spacer(minLength: 8)
 
@@ -160,12 +201,7 @@ struct EditorView: View {
             }
 
             Button {
-                Task {
-                    if let data = await store.prepareExportJPEG() {
-                        exportDocument = ExportedJPEGDocument(data: data)
-                        isShowingFileExporter = true
-                    }
-                }
+                triggerFileExport()
             } label: {
                 Label("Save to Files", systemImage: "folder")
             }
@@ -194,12 +230,7 @@ struct EditorView: View {
         .accessibilityIdentifier("exportButton")
         #else
         Button {
-            Task {
-                if let data = await store.prepareExportJPEG() {
-                    exportDocument = ExportedJPEGDocument(data: data)
-                    isShowingFileExporter = true
-                }
-            }
+            triggerFileExport()
         } label: {
             Group {
                 if store.isExporting {
@@ -242,6 +273,181 @@ struct EditorView: View {
     }
 }
 
+private struct ExifFormFields: View {
+    @Binding var metadata: PhotoMetadata
+
+    var body: some View {
+        Section("Camera") {
+            LabeledContent("Device") {
+                TextField("Camera or iPhone", text: $metadata.device)
+                    .multilineTextAlignment(.trailing)
+            }
+            LabeledContent("Lens") {
+                TextField("e.g. 35mm", text: $metadata.lens)
+                    .multilineTextAlignment(.trailing)
+            }
+
+            Picker("Icon", selection: Binding(
+                get: { metadata.resolvedDeviceKind },
+                set: { metadata.deviceKindOverride = $0 }
+            )) {
+                Label("Camera", systemImage: "camera").tag(DeviceKind.camera)
+                Label("Phone", systemImage: "iphone").tag(DeviceKind.phone)
+            }
+            .pickerStyle(.segmented)
+        }
+
+        Section("Exposure") {
+            LabeledContent("Aperture") {
+                TextField("e.g. ƒ/2.0", text: $metadata.aperture)
+                    .multilineTextAlignment(.trailing)
+            }
+            LabeledContent("Shutter") {
+                TextField("e.g. 1/1250s", text: $metadata.shutterSpeed)
+                    .multilineTextAlignment(.trailing)
+            }
+            LabeledContent("ISO") {
+                TextField("e.g. ISO 100", text: $metadata.iso)
+                    .multilineTextAlignment(.trailing)
+            }
+        }
+    }
+}
+
+private struct ExifInspectorView: View {
+    @Bindable var store: PhotatoStore
+    let reduceMotion: Bool
+    let onExportFile: () -> Void
+
+    var body: some View {
+        Form {
+            ExifFormFields(metadata: $store.metadata)
+
+            #if os(macOS)
+            Section("Crop") {
+                LabeledContent("Zoom") {
+                    Text(String(format: "%.2f×", store.crop.zoom))
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $store.crop.zoom, in: CropState.minZoom...CropState.maxZoom)
+                    .accessibilityLabel("Crop Zoom")
+
+                if store.crop != .identity {
+                    Button {
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .snappy(duration: 0.24, extraBounce: 0)) {
+                            store.resetCrop()
+                        }
+                    } label: {
+                        Label("Reset Crop", systemImage: "arrow.counterclockwise")
+                    }
+                    .keyboardShortcut("0", modifiers: .command)
+                    .accessibilityIdentifier("resetCropButton")
+                }
+            }
+            #else
+            if store.crop != .identity {
+                Section("Crop") {
+                    Button {
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .snappy(duration: 0.24, extraBounce: 0)) {
+                            store.resetCrop()
+                        }
+                    } label: {
+                        Label("Reset Crop", systemImage: "arrow.counterclockwise")
+                    }
+                    .keyboardShortcut("0", modifiers: .command)
+                    .accessibilityIdentifier("resetCropButton")
+                }
+            }
+            #endif
+        }
+        #if os(macOS)
+        .formStyle(.grouped)
+        #endif
+        .safeAreaInset(edge: .bottom) {
+            sidebarActionFooter
+        }
+        .navigationTitle("EXIF")
+    }
+
+    private var sidebarActionFooter: some View {
+        VStack(spacing: 10) {
+            #if os(iOS)
+            Menu {
+                Button {
+                    Task { await store.exportToPhotosLibrary() }
+                } label: {
+                    Label("Save to Photos", systemImage: "square.and.arrow.down")
+                }
+
+                Button {
+                    onExportFile()
+                } label: {
+                    Label("Save to Files", systemImage: "folder")
+                }
+
+                if let url = store.shareFileURL {
+                    ShareLink(item: url) {
+                        Label("Share…", systemImage: "square.and.arrow.up")
+                    }
+                }
+            } label: {
+                Group {
+                    if store.isExporting {
+                        ProgressView()
+                    } else {
+                        Label("Export", systemImage: "square.and.arrow.up")
+                            .font(.subheadline.weight(.medium))
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
+                .contentShape(Capsule())
+                .glassEffect(.regular.interactive(), in: .capsule)
+            }
+            .tint(.primary)
+            .accessibilityLabel("Export for Instagram")
+            .accessibilityIdentifier("exportButton")
+            #else
+            Button {
+                onExportFile()
+            } label: {
+                Group {
+                    if store.isExporting {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label("Export JPEG", systemImage: "square.and.arrow.up")
+                            .font(.subheadline.weight(.medium))
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 36)
+            }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.capsule)
+            .keyboardShortcut("e", modifiers: .command)
+            .accessibilityIdentifier("exportButton")
+            #endif
+
+            Button {
+                Task { await store.saveToGallery() }
+            } label: {
+                Text("Save")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 32)
+            }
+            .buttonStyle(.glassProminent)
+            .buttonBorderShape(.capsule)
+            .keyboardShortcut("s", modifiers: .command)
+            .accessibilityIdentifier("saveToGalleryButton")
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 16)
+    }
+}
+
 private struct ExifEditorSheet: View {
     @Binding var metadata: PhotoMetadata
     @Environment(\.dismiss) private var dismiss
@@ -249,40 +455,7 @@ private struct ExifEditorSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Camera") {
-                    LabeledContent("Device") {
-                        TextField("Camera or iPhone", text: $metadata.device)
-                            .multilineTextAlignment(.trailing)
-                    }
-                    LabeledContent("Lens") {
-                        TextField("e.g. 35mm", text: $metadata.lens)
-                            .multilineTextAlignment(.trailing)
-                    }
-
-                    Picker("Icon", selection: Binding(
-                        get: { metadata.resolvedDeviceKind },
-                        set: { metadata.deviceKindOverride = $0 }
-                    )) {
-                        Label("Camera", systemImage: "camera").tag(DeviceKind.camera)
-                        Label("Phone", systemImage: "iphone").tag(DeviceKind.phone)
-                    }
-                    .pickerStyle(.segmented)
-                }
-
-                Section("Exposure") {
-                    LabeledContent("Aperture") {
-                        TextField("e.g. ƒ/2.0", text: $metadata.aperture)
-                            .multilineTextAlignment(.trailing)
-                    }
-                    LabeledContent("Shutter") {
-                        TextField("e.g. 1/1250s", text: $metadata.shutterSpeed)
-                            .multilineTextAlignment(.trailing)
-                    }
-                    LabeledContent("ISO") {
-                        TextField("e.g. ISO 100", text: $metadata.iso)
-                            .multilineTextAlignment(.trailing)
-                    }
-                }
+                ExifFormFields(metadata: $metadata)
             }
             .navigationTitle("EXIF Details")
             #if os(iOS)

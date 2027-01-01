@@ -65,16 +65,11 @@ struct GalleryView: View {
                 }
             }
         }
-        .navigationTitle("")
+        .navigationTitle("Gallery")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Done", action: onDismiss)
-                    .accessibilityIdentifier("closeGalleryButton")
-            }
-
             ToolbarItem(placement: .principal) {
                 Picker("View Mode", selection: $mode) {
                     ForEach(GalleryDisplayMode.allCases) { item in

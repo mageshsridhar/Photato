@@ -35,6 +35,22 @@ nonisolated enum PhotoWork {
 
     @concurrent
     static func renderThumbnail(
+        previewImage: CGImage,
+        metadata: PhotoMetadata,
+        crop: CropState,
+        mat: MatStyle
+    ) async -> Data? {
+        try? FrameRenderer.exportJPEG(
+            image: previewImage,
+            metadata: metadata,
+            crop: crop,
+            mat: mat,
+            spec: ExportSpec(pixelWidth: 420, pixelHeight: 560, jpegQuality: 0.85)
+        )
+    }
+
+    @concurrent
+    static func renderThumbnail(
         originalData: Data,
         metadata: PhotoMetadata,
         crop: CropState,
@@ -335,7 +351,7 @@ final class PhotatoStore {
             updateImportProgress(completed: idx, total: dataList.count, verb: "Framing")
             guard let loaded = await PhotoWork.decode(data: data) else { continue }
             let thumb = await PhotoWork.renderThumbnail(
-                originalData: loaded.originalData,
+                previewImage: loaded.previewImage,
                 metadata: loaded.metadata,
                 crop: .identity,
                 mat: .white
@@ -380,7 +396,7 @@ final class PhotatoStore {
             updateImportProgress(completed: idx, total: dataList.count, verb: "Adding")
             guard let loaded = await PhotoWork.decode(data: data) else { continue }
             let thumb = await PhotoWork.renderThumbnail(
-                originalData: loaded.originalData,
+                previewImage: loaded.previewImage,
                 metadata: loaded.metadata,
                 crop: .identity,
                 mat: .white
@@ -499,15 +515,24 @@ final class PhotatoStore {
         }
 
         do {
-            // Render thumbnails off main actor
+            // Render thumbnails off main actor (reusing already-decoded previewImage for the active slide)
             var activeThumb: Data?
             if activeDirty {
-                activeThumb = await PhotoWork.renderThumbnail(
-                    originalData: originalData,
-                    metadata: currentMetadata,
-                    crop: currentCrop,
-                    mat: .white
-                )
+                if let currentPreview = previewImage {
+                    activeThumb = await PhotoWork.renderThumbnail(
+                        previewImage: currentPreview,
+                        metadata: currentMetadata,
+                        crop: currentCrop,
+                        mat: .white
+                    )
+                } else {
+                    activeThumb = await PhotoWork.renderThumbnail(
+                        originalData: originalData,
+                        metadata: currentMetadata,
+                        crop: currentCrop,
+                        mat: .white
+                    )
+                }
             }
 
             var otherRendered: [(FramedPhoto, PendingSlideEdit, Data?)] = []

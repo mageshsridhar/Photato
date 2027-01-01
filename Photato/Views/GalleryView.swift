@@ -364,8 +364,18 @@ struct GalleryView: View {
         store.expandedPhotoIDs(forEntryIDs: selectedEntryIDs).count
     }
 
+    private var canGroupSelection: Bool {
+        guard !selectedEntryIDs.isEmpty else { return false }
+        if selectedEntryIDs.count == 1,
+           let onlyID = selectedEntryIDs.first,
+           store.posts.contains(where: { $0.id == onlyID }) {
+            return false
+        }
+        return true
+    }
+
     private var selectionActionBar: some View {
-        GlassEffectContainer(spacing: 12) {
+        GlassEffectContainer(spacing: 0) {
             HStack(spacing: 12) {
                 Button(role: .destructive) {
                     pendingDelete = .selection(entryIDs: selectedEntryIDs, photoCount: selectedPhotoCount)
@@ -387,22 +397,28 @@ struct GalleryView: View {
 
                 Spacer(minLength: 8)
 
-                Button {
-                    pendingImportData = []
-                    pendingGroupPhotoIDs = store.expandedPhotoIDs(forEntryIDs: selectedEntryIDs)
-                    draftPostName = ""
-                    isShowingNewPostAlert = true
-                } label: {
-                    Label("Group into Post", systemImage: "square.stack")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 30)
+                if canGroupSelection {
+                    Button {
+                        pendingImportData = []
+                        pendingGroupPhotoIDs = store.expandedPhotoIDs(forEntryIDs: selectedEntryIDs)
+                        draftPostName = ""
+                        isShowingNewPostAlert = true
+                    } label: {
+                        Label("Group into Post", systemImage: "square.stack")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 42)
+                            .contentShape(Capsule())
+                            .glassEffect(.regular.tint(.accentColor).interactive(), in: .capsule)
+                            .glassEffectTransition(.materialize)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("confirmGroupIntoPostButton")
+                    .transition(.opacity)
                 }
-                .buttonStyle(.glassProminent)
-                .buttonBorderShape(.capsule)
-                .disabled(selectedEntryIDs.isEmpty)
-                .accessibilityIdentifier("confirmGroupIntoPostButton")
             }
+            .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: canGroupSelection)
         }
         .frame(maxWidth: 460)
     }

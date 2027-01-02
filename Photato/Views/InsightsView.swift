@@ -588,8 +588,17 @@ private struct PublishedPostInsightCard: View {
                 switch phase {
                 case .success(let image):
                     image.resizable().scaledToFill()
+                case .empty:
+                    ZStack {
+                        Rectangle().fill(.quaternary)
+                        ProgressView().controlSize(.small)
+                    }
                 default:
-                    Rectangle().fill(.quaternary)
+                    ZStack {
+                        Rectangle().fill(.quaternary)
+                        Image(systemName: "photo")
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         } else {
@@ -722,10 +731,21 @@ private struct PublishedPostDetailView: View {
                     )
                 } else if let remote = post.remoteImageURL, let url = URL(string: remote) {
                     AsyncImage(url: url) { phase in
-                        if case .success(let image) = phase {
+                        switch phase {
+                        case .success(let image):
                             image.resizable().scaledToFill()
-                        } else {
-                            Rectangle().fill(.quaternary)
+                        case .empty:
+                            ZStack {
+                                Rectangle().fill(.quaternary)
+                                ProgressView().controlSize(.small)
+                            }
+                        default:
+                            ZStack {
+                                Rectangle().fill(.quaternary)
+                                Image(systemName: "photo")
+                                    .font(.title2)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                 } else {

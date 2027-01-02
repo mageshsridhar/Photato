@@ -138,10 +138,15 @@ final class PhotatoStore {
 
     private(set) var syncFolderName: String?
     private(set) var isSyncing = false
+    private(set) var hasCompletedInitialLoad = false
     private(set) var lastSyncedAt: Date?
 
     var isSyncEnabled: Bool {
         syncFolderName != nil
+    }
+
+    var isInitialGalleryLoading: Bool {
+        !hasCompletedInitialLoad && galleryEntries.isEmpty
     }
 
     private(set) var instagramAccount: InstagramCredentials?
@@ -322,9 +327,11 @@ final class PhotatoStore {
         if let galleryStore {
             self.galleryStore = galleryStore
             reloadGallery()
+            self.hasCompletedInitialLoad = true
         } else if let syncedURL = syncManager.restoreBookmarkedFolder() {
             self.galleryStore = GalleryStore(rootURL: syncedURL)
             self.syncFolderName = syncManager.folderName
+            self.hasCompletedInitialLoad = false
             startWatchingSyncFolder()
             Task { [weak self] in
                 await self?.syncNow()
@@ -332,6 +339,7 @@ final class PhotatoStore {
         } else {
             self.galleryStore = GalleryStore(rootURL: GalleryStore.defaultRootURL())
             reloadGallery()
+            self.hasCompletedInitialLoad = true
         }
     }
 
@@ -481,6 +489,7 @@ final class PhotatoStore {
             applyCatalog(catalog)
             applyPublishedPosts(published)
             applyScheduledPosts(scheduled)
+            hasCompletedInitialLoad = true
             lastSyncedAt = Date()
             startWatchingSyncFolder()
 
@@ -516,6 +525,7 @@ final class PhotatoStore {
         applyCatalog(catalog)
         applyPublishedPosts(published)
         applyScheduledPosts(scheduled)
+        hasCompletedInitialLoad = true
         showStatus("Switched back to local gallery")
     }
 
@@ -523,7 +533,10 @@ final class PhotatoStore {
         guard !isSyncing else { return }
         await flushDiskWrites()
         isSyncing = true
-        defer { isSyncing = false }
+        defer {
+            isSyncing = false
+            hasCompletedInitialLoad = true
+        }
 
         let storeRef = galleryStore
         let (catalog, published, scheduled) = await Task.detached(priority: .utility) {

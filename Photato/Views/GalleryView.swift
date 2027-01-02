@@ -989,6 +989,7 @@ private struct SyncFolderSheet: View {
     @Bindable var store: PhotatoStore
     @Environment(\.dismiss) private var dismiss
     @State private var isShowingFolderPicker = false
+    @State private var isShowingInstagramSettings = false
 
     var body: some View {
         NavigationStack {
@@ -1059,11 +1060,31 @@ private struct SyncFolderSheet: View {
                         Text("Disconnecting switches back to local storage on this device without deleting anything from iCloud Drive.")
                     }
                 }
+
+                Section("Instagram Direct Publishing") {
+                    Button {
+                        isShowingInstagramSettings = true
+                    } label: {
+                        HStack {
+                            Label(
+                                store.isInstagramReady
+                                    ? "@\(store.instagramAccount?.username ?? "instagram")"
+                                    : "Connect Instagram & Backblaze B2…",
+                                systemImage: store.isInstagramReady ? "checkmark.circle.fill" : "paperplane"
+                            )
+                            Spacer()
+                            Text(store.isInstagramReady ? "Ready" : "Set Up")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("openInstagramSettingsFromSyncSheet")
+                }
             }
             #if os(macOS)
             .formStyle(.grouped)
             #endif
-            .navigationTitle("iCloud Drive Sync")
+            .navigationTitle("Sync & Publishing")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -1074,8 +1095,11 @@ private struct SyncFolderSheet: View {
             }
         }
         #if os(macOS)
-        .frame(minWidth: 420, minHeight: 340)
+        .frame(minWidth: 420, minHeight: 380)
         #endif
+        .sheet(isPresented: $isShowingInstagramSettings) {
+            InstagramSettingsSheet(store: store)
+        }
         .fileImporter(
             isPresented: $isShowingFolderPicker,
             allowedContentTypes: [.folder],

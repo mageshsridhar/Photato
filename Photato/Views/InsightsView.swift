@@ -388,17 +388,6 @@ private struct PublishedPostInsightCard: View {
     let galleryStore: GalleryStore
 
     @Environment(\.colorScheme) private var colorScheme
-    #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    #endif
-
-    private var usesCompactMetricsGrid: Bool {
-        #if os(iOS)
-        horizontalSizeClass == .compact
-        #else
-        false
-        #endif
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -449,29 +438,13 @@ private struct PublishedPostInsightCard: View {
                 Divider()
                     .opacity(0.5)
 
-                if usesCompactMetricsGrid {
-                    let metricColumns = [
-                        GridItem(.flexible(), spacing: 8),
-                        GridItem(.flexible(), spacing: 8),
-                        GridItem(.flexible(), spacing: 8)
-                    ]
-                    LazyVGrid(columns: metricColumns, spacing: 10) {
-                        CompactMetricCell(label: "Views", value: insights.views)
-                        CompactMetricCell(label: "Reach", value: insights.reach)
-                        CompactMetricCell(label: "Likes", value: insights.likes)
-                        CompactMetricCell(label: "Comments", value: insights.comments)
-                        CompactMetricCell(label: "Saves", value: insights.saved)
-                        CompactMetricCell(label: "Shares", value: insights.shares)
-                    }
-                } else {
-                    HStack(spacing: 0) {
-                        CompactMetricCell(label: "Views", value: insights.views)
-                        CompactMetricCell(label: "Reach", value: insights.reach)
-                        CompactMetricCell(label: "Likes", value: insights.likes)
-                        CompactMetricCell(label: "Comments", value: insights.comments)
-                        CompactMetricCell(label: "Saves", value: insights.saved)
-                        CompactMetricCell(label: "Shares", value: insights.shares)
-                    }
+                HStack(spacing: 0) {
+                    CompactMetricCell(icon: "eye", label: "Views", value: insights.views)
+                    CompactMetricCell(icon: "person.2", label: "Reach", value: insights.reach)
+                    CompactMetricCell(icon: "heart", label: "Likes", value: insights.likes)
+                    CompactMetricCell(icon: "bubble.right", label: "Comments", value: insights.comments)
+                    CompactMetricCell(icon: "bookmark", label: "Saves", value: insights.saved)
+                    CompactMetricCell(icon: "arrowshape.turn.up.right", label: "Shares", value: insights.shares)
                 }
             } else {
                 Text("Pull to refresh to fetch Instagram insights.")
@@ -517,22 +490,23 @@ private struct PublishedPostInsightCard: View {
 }
 
 private struct CompactMetricCell: View {
+    let icon: String
     let label: String
     let value: Int
 
     var body: some View {
-        VStack(spacing: 2) {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
             Text(value.formatted(.number.notation(.compactName)))
-                .font(.subheadline.weight(.semibold).monospacedDigit())
+                .font(.footnote.weight(.semibold).monospacedDigit())
                 .foregroundStyle(.primary)
                 .lineLimit(1)
-            Text(label)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
         }
         .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(value.formatted()) \(label)")
     }
 }
 

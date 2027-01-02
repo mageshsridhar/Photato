@@ -27,7 +27,7 @@ nonisolated enum PhotoWork {
 
     @concurrent
     static func loadAndDecode(url: URL) async -> LoadedPhoto? {
-        guard let data = try? Data(contentsOf: url) else {
+        guard let data = try? GalleryStore.coordinatedReadData(at: url) else {
             return nil
         }
         return await decode(data: data)
@@ -129,11 +129,20 @@ enum GalleryEntry: Identifiable, Hashable {
 /// Main-actor UI state store for Photato (shared across iPhone, iPad, and Mac).
 @Observable
 final class PhotatoStore {
-    let galleryStore: GalleryStore
+    private(set) var galleryStore: GalleryStore
+    private let syncManager = SyncFolderManager()
 
     var items: [FramedPhoto] = []
     var posts: [PhotoPost] = []
     private(set) var galleryEntries: [GalleryEntry] = []
+
+    private(set) var syncFolderName: String?
+    private(set) var isSyncing = false
+    private(set) var lastSyncedAt: Date?
+
+    var isSyncEnabled: Bool {
+        syncFolderName != nil
+    }
 
     var activeItemID: UUID?
     var activePostID: UUID?
@@ -159,12 +168,25 @@ final class PhotatoStore {
 
     private var isSuppressingAutoSave = false
     private var autoSaveTask: Task<Void, Never>?
+    private var remoteRefreshTask: Task<Void, Never>?
     private var statusTask: Task<Void, Never>?
     private var pendingDiskTask: Task<Void, Never>?
 
-    init(galleryStore: GalleryStore = GalleryStore(rootURL: GalleryStore.defaultRootURL())) {
-        self.galleryStore = galleryStore
-        reloadGallery()
+    init(galleryStore: GalleryStore? = nil) {
+        if let galleryStore {
+            self.galleryStore = galleryStore
+            reloadGallery()
+        } else if let syncedURL = syncManager.restoreBookmarkedFolder() {
+            self.galleryStore = GalleryStore(rootURL: syncedURL)
+            self.syncFolderName = syncManager.folderName
+            startWatchingSyncFolder()
+            Task { [weak self] in
+                await self?.syncNow()
+            }
+        } else {
+            self.galleryStore = GalleryStore(rootURL: GalleryStore.defaultRootURL())
+            reloadGallery()
+        }
     }
 
     var hasPhoto: Bool {
@@ -248,6 +270,99 @@ final class PhotatoStore {
         if let activePostID, let refreshed = posts.first(where: { $0.id == activePostID }) {
             activePostName = refreshed.name
             activePostPhotoIDs = refreshed.photoIDs
+        }
+    }
+
+    // MARK: - iCloud Drive Folder Sync
+
+    func connectSyncFolder(url: URL) async {
+        flushAutoSave()
+        await flushDiskWrites()
+
+        isSyncing = true
+        errorMessage = nil
+        defer { isSyncing = false }
+
+        do {
+            let activeURL = try syncManager.connect(url: url)
+            let localStore = GalleryStore(rootURL: GalleryStore.defaultRootURL())
+            let cloudStore = GalleryStore(rootURL: activeURL)
+
+            let (mergedCount, catalog) = try await Task.detached(priority: .userInitiated) {
+                let merged = try cloudStore.mergeFrom(source: localStore)
+                let loaded = try cloudStore.loadCatalog()
+                return (merged, loaded)
+            }.value
+
+            galleryStore = cloudStore
+            syncFolderName = syncManager.folderName
+            applyCatalog(catalog)
+            lastSyncedAt = Date()
+            startWatchingSyncFolder()
+
+            if mergedCount > 0 {
+                let noun = mergedCount == 1 ? "photo" : "photos"
+                showStatus("Synced \(mergedCount) local \(noun) to \(syncFolderName ?? "iCloud Drive")")
+            } else {
+                showStatus("Connected to \(syncFolderName ?? "iCloud Drive")")
+            }
+        } catch {
+            errorMessage = "Could not connect that folder. Pick a folder inside iCloud Drive."
+        }
+    }
+
+    func disconnectSyncFolder() async {
+        flushAutoSave()
+        await flushDiskWrites()
+        remoteRefreshTask?.cancel()
+
+        syncManager.disconnect()
+        syncFolderName = nil
+        lastSyncedAt = nil
+
+        let localStore = GalleryStore(rootURL: GalleryStore.defaultRootURL())
+        galleryStore = localStore
+
+        let catalog = await Task.detached(priority: .userInitiated) {
+            (try? localStore.loadCatalog()) ?? GalleryCatalog()
+        }.value
+        applyCatalog(catalog)
+        showStatus("Switched back to local gallery")
+    }
+
+    func syncNow() async {
+        guard !isSyncing else { return }
+        await flushDiskWrites()
+        isSyncing = true
+        defer { isSyncing = false }
+
+        let storeRef = galleryStore
+        let catalog = await Task.detached(priority: .utility) {
+            (try? storeRef.loadCatalog()) ?? GalleryCatalog()
+        }.value
+
+        if catalog.items != items || catalog.posts != posts {
+            applyCatalog(catalog)
+        }
+        if isSyncEnabled {
+            lastSyncedAt = Date()
+        }
+    }
+
+    private func startWatchingSyncFolder() {
+        syncManager.startWatching { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.scheduleRemoteRefresh()
+            }
+        }
+    }
+
+    private func scheduleRemoteRefresh() {
+        remoteRefreshTask?.cancel()
+        remoteRefreshTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled else { return }
+            await self?.syncNow()
         }
     }
 
@@ -834,7 +949,7 @@ final class PhotatoStore {
         for item in postItems {
             let origURL = galleryStore.originalURL(for: item)
             guard let orig = await Task.detached(priority: .userInitiated, operation: {
-                try? Data(contentsOf: origURL)
+                try? GalleryStore.coordinatedReadData(at: origURL)
             }).value else { continue }
             let resolvedMeta = item.id == activeItemID ? metadata : item.metadata
             let resolvedCrop = (item.id == activeItemID ? crop : item.crop).clamped()

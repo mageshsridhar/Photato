@@ -57,9 +57,11 @@ struct GalleryView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var isShowingFileImporter = false
+    @State private var isShowingSyncSheet = false
     @State private var emptyStackSettled = false
     @State private var isHoveringEmptyStack = false
 
@@ -118,6 +120,9 @@ struct GalleryView: View {
                     .padding(.bottom, isSelecting ? 88 : 32)
                     .animation(PhotatoMotion.spring(reduceMotion: reduceMotion, expressive: true), value: galleryEntryIDs)
                 }
+                .refreshable {
+                    await store.syncNow()
+                }
                 .transition(.opacity.combined(with: reduceMotion ? .identity : .scale(scale: 0.97)))
                 .zIndex(1)
             }
@@ -126,6 +131,17 @@ struct GalleryView: View {
                 selectionActionBar
                     .padding(.horizontal, 20)
                     .padding(.bottom, 12)
+                    .transition(.opacity.combined(with: reduceMotion ? .identity : .move(edge: .bottom)))
+                    .zIndex(2)
+            }
+
+            if let status = store.statusMessage, !isSelecting {
+                Text(status)
+                    .font(.footnote.weight(.medium))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .glassEffect(.regular, in: .capsule)
+                    .padding(.bottom, 18)
                     .transition(.opacity.combined(with: reduceMotion ? .identity : .move(edge: .bottom)))
                     .zIndex(2)
             }
@@ -141,6 +157,7 @@ struct GalleryView: View {
         }
         .animation(PhotatoMotion.spring(reduceMotion: reduceMotion, expressive: true), value: isGalleryEmpty)
         .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: isSelecting)
+        .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.statusMessage)
         .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.isImportingBatch)
         #if os(iOS)
         .navigationTitle("")
@@ -161,6 +178,17 @@ struct GalleryView: View {
             #endif
 
             ToolbarItemGroup(placement: .primaryAction) {
+                if !isSelecting {
+                    Button {
+                        isShowingSyncSheet = true
+                    } label: {
+                        Image(systemName: store.isSyncEnabled ? "checkmark.icloud" : "icloud")
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                    .accessibilityLabel(store.isSyncEnabled ? "iCloud Drive Sync Connected" : "Set Up iCloud Drive Sync")
+                    .accessibilityIdentifier("syncFolderButton")
+                }
+
                 if !store.galleryEntries.isEmpty {
                     if isSelecting {
                         Button {
@@ -275,6 +303,18 @@ struct GalleryView: View {
             Button("Cancel", role: .cancel) {
                 renamingPost = nil
             }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && store.isSyncEnabled {
+                Task { await store.syncNow() }
+            }
+        }
+        .sheet(isPresented: $isShowingSyncSheet) {
+            SyncFolderSheet(store: store)
+                #if os(iOS)
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+                #endif
         }
         .confirmationDialog(
             pendingDelete?.title ?? "Delete?",
@@ -941,5 +981,124 @@ private struct TactilePrintButtonStyle: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed ? (reduceMotion ? 0.99 : 0.965) : 1.0)
             .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: configuration.isPressed)
+    }
+}
+
+/// Clean native sheet to connect, sync, or disconnect an iCloud Drive folder across iPhone, iPad, and Mac.
+private struct SyncFolderSheet: View {
+    @Bindable var store: PhotatoStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var isShowingFolderPicker = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack(spacing: 12) {
+                        Image(systemName: store.isSyncEnabled ? "checkmark.icloud.fill" : "icloud")
+                            .contentTransition(.symbolEffect(.replace))
+                            .font(.title2)
+                            .foregroundStyle(store.isSyncEnabled ? Color.accentColor : .secondary)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(store.isSyncEnabled ? (store.syncFolderName ?? "iCloud Drive") : "Local Only")
+                                .font(.headline)
+                            Text(statusSubtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        if store.isSyncing {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                } footer: {
+                    Text("Pick the same folder inside iCloud Drive (for example, iCloud Drive / Photato) on your iPhone, iPad, and Mac. Existing local photos copy in automatically.")
+                }
+
+                Section {
+                    Button {
+                        isShowingFolderPicker = true
+                    } label: {
+                        Label(
+                            store.isSyncEnabled ? "Change Sync Folder…" : "Choose iCloud Drive Folder…",
+                            systemImage: "folder"
+                        )
+                    }
+                    .disabled(store.isSyncing)
+                    .accessibilityIdentifier("chooseSyncFolderButton")
+
+                    if store.isSyncEnabled {
+                        Button {
+                            Task { await store.syncNow() }
+                        } label: {
+                            Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .disabled(store.isSyncing)
+                        .accessibilityIdentifier("syncNowButton")
+                    }
+                }
+
+                if store.isSyncEnabled {
+                    Section {
+                        Button(role: .destructive) {
+                            Task {
+                                await store.disconnectSyncFolder()
+                                dismiss()
+                            }
+                        } label: {
+                            Label("Disconnect Sync Folder", systemImage: "icloud.slash")
+                        }
+                        .disabled(store.isSyncing)
+                        .accessibilityIdentifier("disconnectSyncButton")
+                    } footer: {
+                        Text("Disconnecting switches back to local storage on this device without deleting anything from iCloud Drive.")
+                    }
+                }
+            }
+            #if os(macOS)
+            .formStyle(.grouped)
+            #endif
+            .navigationTitle("iCloud Drive Sync")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 420, minHeight: 340)
+        #endif
+        .fileImporter(
+            isPresented: $isShowingFolderPicker,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let folderURL = urls.first {
+                Task {
+                    await store.connectSyncFolder(url: folderURL)
+                }
+            }
+        }
+    }
+
+    private var statusSubtitle: String {
+        if store.isSyncing {
+            return "Syncing gallery…"
+        }
+        if store.isSyncEnabled {
+            if let lastSyncedAt = store.lastSyncedAt {
+                return "Last checked \(lastSyncedAt.formatted(date: .omitted, time: .shortened))"
+            }
+            return "Syncing across your devices"
+        }
+        return "Photos are stored only on this device"
     }
 }

@@ -215,14 +215,17 @@ public struct InstagramPublisher: Sendable {
             let containerID: String
 
             if uploadedFiles.count == 1, let only = uploadedFiles.first {
+                var params: [String: Any] = [
+                    "image_url": only.publicURL.absoluteString
+                ]
+                if !trimmedCaption.isEmpty {
+                    params["caption"] = trimmedCaption
+                }
                 containerID = try await createMediaContainer(
                     apiBase: apiBase,
                     userID: instagram.userID,
                     accessToken: instagram.accessToken,
-                    parameters: [
-                        "image_url": only.publicURL.absoluteString,
-                        "caption": trimmedCaption.isEmpty ? nil : trimmedCaption
-                    ]
+                    parameters: params
                 )
             } else {
                 var childIDs: [String] = []
@@ -233,7 +236,7 @@ public struct InstagramPublisher: Sendable {
                         accessToken: instagram.accessToken,
                         parameters: [
                             "image_url": file.publicURL.absoluteString,
-                            "is_carousel_item": "true"
+                            "is_carousel_item": true
                         ]
                     )
                     try await waitUntilContainerReady(
@@ -244,15 +247,18 @@ public struct InstagramPublisher: Sendable {
                     childIDs.append(childID)
                 }
 
+                var parentParams: [String: Any] = [
+                    "media_type": "CAROUSEL",
+                    "children": childIDs.joined(separator: ",")
+                ]
+                if !trimmedCaption.isEmpty {
+                    parentParams["caption"] = trimmedCaption
+                }
                 containerID = try await createMediaContainer(
                     apiBase: apiBase,
                     userID: instagram.userID,
                     accessToken: instagram.accessToken,
-                    parameters: [
-                        "media_type": "CAROUSEL",
-                        "children": childIDs.joined(separator: ","),
-                        "caption": trimmedCaption.isEmpty ? nil : trimmedCaption
-                    ]
+                    parameters: parentParams
                 )
             }
 
@@ -286,28 +292,19 @@ public struct InstagramPublisher: Sendable {
         apiBase: String,
         userID: String,
         accessToken: String,
-        parameters: [String: String?]
+        parameters: [String: Any]
     ) async throws -> String {
         guard let url = URL(string: "\(apiBase)/\(userID)/media") else {
             throw InstagramPublishError.invalidResponse("Invalid Instagram media endpoint.")
         }
 
-        var formItems: [URLQueryItem] = [
-            URLQueryItem(name: "access_token", value: accessToken)
-        ]
-        for (key, value) in parameters.sorted(by: { $0.key < $1.key }) {
-            if let value {
-                formItems.append(URLQueryItem(name: key, value: value))
-            }
-        }
-
-        var components = URLComponents()
-        components.queryItems = formItems
+        var payload = parameters
+        payload["access_token"] = accessToken
 
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        req.httpBody = Data((components.percentEncodedQuery ?? "").utf8)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
         let (data, resp) = try await transport.send(req)
         guard (200..<300).contains(resp.statusCode) else {
@@ -360,16 +357,15 @@ public struct InstagramPublisher: Sendable {
             throw InstagramPublishError.invalidResponse("Invalid Instagram publish endpoint.")
         }
 
-        var components = URLComponents()
-        components.queryItems = [
-            URLQueryItem(name: "creation_id", value: containerID),
-            URLQueryItem(name: "access_token", value: accessToken)
+        let payload: [String: Any] = [
+            "creation_id": containerID,
+            "access_token": accessToken
         ]
 
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        req.httpBody = Data((components.percentEncodedQuery ?? "").utf8)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
         let (data, resp) = try await transport.send(req)
         guard (200..<300).contains(resp.statusCode) else {

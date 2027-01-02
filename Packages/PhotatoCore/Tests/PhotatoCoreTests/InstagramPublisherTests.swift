@@ -129,9 +129,9 @@ struct InstagramPublisherTests {
                 return (200, Data(#"{"id":"ig-post-999"}"#.utf8))
             }
             if url.contains("graph.instagram.com") && url.contains("/media") && request.httpMethod == "POST" {
-                let bodyText = String(data: request.httpBody ?? Data(), encoding: .utf8) ?? ""
-                #expect(bodyText.contains("image_url="))
-                #expect(bodyText.contains("caption=Golden"))
+                let json = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]) ?? [:]
+                #expect((json["image_url"] as? String)?.hasPrefix("https://f.b2.test/file/") == true)
+                #expect(json["caption"] as? String == "Golden hour")
                 return (200, Data(#"{"id":"container-1"}"#.utf8))
             }
             if url.contains("graph.instagram.com") && url.contains("container-1") {
@@ -183,12 +183,14 @@ struct InstagramPublisherTests {
                 return (200, Data(#"{"id":"ig-carousel-777"}"#.utf8))
             }
             if url.contains("graph.instagram.com") && url.contains("/media") && request.httpMethod == "POST" {
-                let bodyText = String(data: request.httpBody ?? Data(), encoding: .utf8) ?? ""
-                if bodyText.contains("is_carousel_item=true") {
+                let json = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]) ?? [:]
+                if json["is_carousel_item"] as? Bool == true {
                     let n = childCounter.mutate { $0 += 1; return $0 }
                     return (200, Data("{\"id\":\"child-\(n)\"}".utf8))
                 } else {
-                    capturedParentBody.mutate { $0 = bodyText }
+                    let children = json["children"] as? String ?? ""
+                    let mediaType = json["media_type"] as? String ?? ""
+                    capturedParentBody.mutate { $0 = "\(mediaType):\(children)" }
                     return (200, Data(#"{"id":"carousel-parent-1"}"#.utf8))
                 }
             }
@@ -207,9 +209,7 @@ struct InstagramPublisherTests {
         ) { _ in }
 
         #expect(mediaID == "ig-carousel-777")
-        #expect(capturedParentBody.value.contains("media_type=CAROUSEL"))
-        #expect(capturedParentBody.value.contains("children=child-1%2Cchild-2%2Cchild-3")
-                || capturedParentBody.value.contains("children=child-1,child-2,child-3"))
+        #expect(capturedParentBody.value == "CAROUSEL:child-1,child-2,child-3")
         #expect(deletedFileIDs.value == ["fid-1", "fid-2", "fid-3"])
     }
 
@@ -301,6 +301,33 @@ struct InstagramPublisherTests {
             b2: sampleB2
         ) { _ in }
         #expect(mediaID == "fb-published-1")
+    }
+
+    @Test func `signs download URL automatically when Backblaze B2 bucket is private`() async throws {
+        let transport = MockHTTPTransport { request in
+            let url = request.url!.absoluteString
+            if request.httpMethod == "HEAD" && url.contains("f005.backblazeb2.com") {
+                return (401, Data(#"{"code":"unauthorized"}"#.utf8))
+            }
+            if url.contains("b2_authorize_account") {
+                return (200, Data(#"{"authorizationToken":"auth","apiUrl":"https://api005.backblazeb2.com","downloadUrl":"https://f005.backblazeb2.com","allowed":{"bucketId":"bucket-123","bucketName":"photato-stage"}}"#.utf8))
+            }
+            if url.contains("b2_get_upload_url") {
+                return (200, Data(#"{"uploadUrl":"https://pod.backblazeb2.com/upload","authorizationToken":"up-tok"}"#.utf8))
+            }
+            if url.contains("/upload") {
+                return (200, Data(#"{"fileId":"fid-priv","fileName":"photato-stage/img.jpg"}"#.utf8))
+            }
+            if url.contains("b2_get_download_authorization") {
+                return (200, Data(#"{"authorizationToken":"3_signed_token_xyz"}"#.utf8))
+            }
+            return (404, Data())
+        }
+
+        let b2 = BackblazeB2Client(transport: transport)
+        let session = try await b2.authorize(keyID: "k", applicationKey: "s", bucketNameOverride: nil)
+        let uploaded = try await b2.uploadJPEG(Data("jpeg".utf8), fileName: "photato-stage/img.jpg", session: session)
+        #expect(uploaded.publicURL.absoluteString == "https://f005.backblazeb2.com/file/photato-stage/photato-stage/img.jpg?Authorization=3_signed_token_xyz")
     }
 }
 

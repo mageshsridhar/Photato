@@ -138,11 +138,75 @@ public struct BackblazeB2Client: Sendable {
         let encodedBucket = session.bucketName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? session.bucketName
         let encodedPath = uploaded.fileName.addingPercentEncoding(withAllowedCharacters: .b2FileNameAllowed) ?? uploaded.fileName
         let baseDownload = session.downloadURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let publicURL = URL(string: "\(baseDownload)/file/\(encodedBucket)/\(encodedPath)") else {
+        guard let rawPublicURL = URL(string: "\(baseDownload)/file/\(encodedBucket)/\(encodedPath)") else {
             throw InstagramPublishError.invalidResponse("Could not build Backblaze public download URL.")
         }
 
-        return B2UploadedFile(fileID: uploaded.fileId, fileName: uploaded.fileName, publicURL: publicURL)
+        let accessibleURL = try await ensureAccessibleDownloadURL(
+            rawURL: rawPublicURL,
+            fileName: uploaded.fileName,
+            session: session
+        )
+
+        return B2UploadedFile(fileID: uploaded.fileId, fileName: uploaded.fileName, publicURL: accessibleURL)
+    }
+
+    /// Verifies that the staged JPEG URL is reachable with `200 OK` (and automatically signs with
+    /// `b2_get_download_authorization` when the Backblaze B2 bucket is set to Private).
+    private func ensureAccessibleDownloadURL(
+        rawURL: URL,
+        fileName: String,
+        session: B2AuthSession
+    ) async throws -> URL {
+        var headReq = URLRequest(url: rawURL)
+        headReq.httpMethod = "HEAD"
+
+        if let (_, headResp) = try? await transport.send(headReq) {
+            if (200..<300).contains(headResp.statusCode) {
+                return rawURL
+            }
+            if headResp.statusCode == 401 || headResp.statusCode == 403 {
+                // Bucket is Private: generate a 10-minute signed download token so Instagram's crawler can fetch the JPEG
+                let signedURL = try await buildAuthorizedDownloadURL(
+                    rawURL: rawURL,
+                    fileName: fileName,
+                    session: session
+                )
+                return signedURL
+            }
+        }
+        return rawURL
+    }
+
+    private func buildAuthorizedDownloadURL(
+        rawURL: URL,
+        fileName: String,
+        session: B2AuthSession
+    ) async throws -> URL {
+        let endpoint = session.apiURL.appendingPathComponent("b2api/v2/b2_get_download_authorization")
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "POST"
+        req.setValue(session.authorizationToken, forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: [
+            "bucketId": session.bucketID,
+            "fileNamePrefix": fileName,
+            "validDurationInSeconds": 600
+        ])
+
+        let (data, resp) = try await transport.send(req)
+        guard (200..<300).contains(resp.statusCode) else {
+            throw InstagramPublishError.b2Error(
+                "Your Backblaze B2 bucket is private and could not be signed (\(parseB2Error(from: data, status: resp.statusCode))). Set bucket visibility to Public in Backblaze B2."
+            )
+        }
+        let decoded = try JSONDecoder().decode(B2DownloadAuthResponse.self, from: data)
+        var components = URLComponents(url: rawURL, resolvingAgainstBaseURL: false)
+        components?.queryItems = [URLQueryItem(name: "Authorization", value: decoded.authorizationToken)]
+        guard let signedURL = components?.url else {
+            throw InstagramPublishError.invalidResponse("Could not build signed Backblaze download URL.")
+        }
+        return signedURL
     }
 
     public func deleteFile(_ file: B2UploadedFile, session: B2AuthSession) async {
@@ -225,6 +289,10 @@ private struct B2UploadURLResponse: Decodable {
 private struct B2UploadFileResponse: Decodable {
     let fileId: String
     let fileName: String
+}
+
+private struct B2DownloadAuthResponse: Decodable {
+    let authorizationToken: String
 }
 
 private struct B2BucketSummary: Decodable {

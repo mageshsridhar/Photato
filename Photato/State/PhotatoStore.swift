@@ -183,18 +183,42 @@ final class PhotatoStore {
     }
 
     func isPosted(photoID: UUID) -> Bool {
-        if postedPhotoIDs.contains(photoID) { return true }
-        return items.first(where: { $0.id == photoID })?.isPostedToInstagram == true
+        if let explicit = items.first(where: { $0.id == photoID })?.isPostedToInstagram {
+            return explicit
+        }
+        return postedPhotoIDs.contains(photoID)
     }
 
     func isPosted(postID: UUID) -> Bool {
-        if postedPostIDs.contains(postID) { return true }
-        return posts.first(where: { $0.id == postID })?.isPostedToInstagram == true
+        if let explicit = posts.first(where: { $0.id == postID })?.isPostedToInstagram {
+            return explicit
+        }
+        return postedPostIDs.contains(postID)
+    }
+
+    var isActivePosted: Bool {
+        if let activePostID, isEditingPost {
+            return isPosted(postID: activePostID)
+        }
+        if let activeItemID {
+            return isPosted(photoID: activeItemID)
+        }
+        return false
+    }
+
+    func setActivePosted(_ posted: Bool) {
+        if let activePostID, isEditingPost, let post = posts.first(where: { $0.id == activePostID }) {
+            setPosted(posted, for: post)
+            showStatus(posted ? "Marked post as Posted" : "Unmarked as Posted")
+        } else if let activeItemID, let item = items.first(where: { $0.id == activeItemID }) {
+            setPosted(posted, for: item)
+            showStatus(posted ? "Marked photo as Posted" : "Unmarked as Posted")
+        }
     }
 
     func setPosted(_ posted: Bool, for item: FramedPhoto) {
         guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
-        items[idx].isPostedToInstagram = posted ? true : nil
+        items[idx].isPostedToInstagram = posted
         let snapshot = items[idx]
         if !posted {
             postedPhotoIDs.remove(item.id)
@@ -209,7 +233,7 @@ final class PhotatoStore {
 
     func setPosted(_ posted: Bool, for post: PhotoPost) {
         guard let idx = posts.firstIndex(where: { $0.id == post.id }) else { return }
-        posts[idx].isPostedToInstagram = posted ? true : nil
+        posts[idx].isPostedToInstagram = posted
         if !posted {
             postedPostIDs.remove(post.id)
         }
@@ -219,6 +243,46 @@ final class PhotatoStore {
         let postID = post.id
         enqueueDiskWrite {
             _ = try? storeRef.setPostPosted(id: postID, isPosted: posted)
+        }
+    }
+
+    func setEntriesPosted(_ posted: Bool, ids: [UUID]) {
+        let idSet = Set(ids)
+        var updatedItems: [FramedPhoto] = []
+        var updatedPostIDs: [UUID] = []
+
+        for idx in posts.indices where idSet.contains(posts[idx].id) {
+            posts[idx].isPostedToInstagram = posted
+            updatedPostIDs.append(posts[idx].id)
+            if !posted {
+                postedPostIDs.remove(posts[idx].id)
+            }
+        }
+        for idx in items.indices where idSet.contains(items[idx].id) {
+            items[idx].isPostedToInstagram = posted
+            updatedItems.append(items[idx])
+            if !posted {
+                postedPhotoIDs.remove(items[idx].id)
+            }
+        }
+
+        rebuildGalleryEntries()
+
+        let storeRef = galleryStore
+        let itemSnapshots = updatedItems
+        let postIDs = updatedPostIDs
+        enqueueDiskWrite {
+            for postID in postIDs {
+                _ = try? storeRef.setPostPosted(id: postID, isPosted: posted)
+            }
+            for item in itemSnapshots {
+                _ = try? storeRef.update(item: item, thumbnailData: nil)
+            }
+        }
+
+        let count = updatedPostIDs.count + updatedItems.count
+        if count > 0 {
+            showStatus(posted ? "Marked \(count) as Posted" : "Unmarked \(count) as Posted")
         }
     }
 

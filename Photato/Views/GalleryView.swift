@@ -421,9 +421,19 @@ struct GalleryView: View {
         return true
     }
 
+    private var allSelectedArePosted: Bool {
+        guard !selectedEntryIDs.isEmpty else { return false }
+        return selectedEntryIDs.allSatisfy { id in
+            if store.posts.contains(where: { $0.id == id }) {
+                return store.isPosted(postID: id)
+            }
+            return store.isPosted(photoID: id)
+        }
+    }
+
     private var selectionActionBar: some View {
         GlassEffectContainer(spacing: 0) {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Button(role: .destructive) {
                     pendingDelete = .selection(entryIDs: selectedEntryIDs, photoCount: selectedPhotoCount)
                 } label: {
@@ -433,7 +443,7 @@ struct GalleryView: View {
                     )
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(selectedEntryIDs.isEmpty ? Color.secondary : Color.red)
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 14)
                     .frame(minHeight: 42)
                     .contentShape(Capsule())
                     .glassEffect(.regular.interactive(), in: .capsule)
@@ -442,7 +452,33 @@ struct GalleryView: View {
                 .disabled(selectedEntryIDs.isEmpty)
                 .accessibilityIdentifier("batchDeleteButton")
 
-                Spacer(minLength: 8)
+                if !selectedEntryIDs.isEmpty {
+                    let targetPosted = !allSelectedArePosted
+                    Button {
+                        let ids = selectedEntryIDs
+                        withAnimation(PhotatoMotion.spring(reduceMotion: reduceMotion)) {
+                            store.setEntriesPosted(targetPosted, ids: ids)
+                            exitSelectionMode()
+                        }
+                    } label: {
+                        Label(
+                            targetPosted ? "Posted" : "Unmark",
+                            systemImage: targetPosted ? "checkmark.circle" : "checkmark.circle.badge.xmark"
+                        )
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 42)
+                        .contentShape(Capsule())
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(targetPosted ? "Mark Selected as Posted" : "Unmark Selected as Posted")
+                    .accessibilityIdentifier("batchMarkPostedButton")
+                    .transition(.opacity)
+                }
+
+                Spacer(minLength: 4)
 
                 if canGroupSelection {
                     Button {
@@ -451,21 +487,23 @@ struct GalleryView: View {
                         draftPostName = ""
                         isShowingNewPostAlert = true
                     } label: {
-                        Label("Group into Post", systemImage: "square.stack")
+                        Label("Group", systemImage: "square.stack")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
+                            .padding(.horizontal, 14)
                             .frame(minHeight: 42)
                             .contentShape(Capsule())
                             .glassEffect(.regular.tint(.accentColor).interactive(), in: .capsule)
                             .glassEffectTransition(.materialize)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Group into Post")
                     .accessibilityIdentifier("confirmGroupIntoPostButton")
                     .transition(.opacity)
                 }
             }
             .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: canGroupSelection)
+            .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: selectedEntryIDs.isEmpty)
         }
         .frame(maxWidth: 460)
     }

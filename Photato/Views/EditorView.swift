@@ -215,6 +215,20 @@ struct EditorView: View {
                     .accessibilityLabel(isShowingInspector ? "Hide Sidebar" : "Show Sidebar")
                     .accessibilityIdentifier("toggleSidebarButton")
                 }
+            } else if store.hasPhoto {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        withAnimation(PhotatoMotion.spring(reduceMotion: reduceMotion)) {
+                            store.setActivePosted(!store.isActivePosted)
+                        }
+                    } label: {
+                        Image(systemName: store.isActivePosted ? "checkmark.circle.fill" : "checkmark.circle")
+                            .contentTransition(.symbolEffect(.replace))
+                            .foregroundStyle(store.isActivePosted ? Color.green : Color.primary)
+                    }
+                    .accessibilityLabel(store.isActivePosted ? "Unmark as Posted" : "Mark as Posted")
+                    .accessibilityIdentifier("togglePostedButton")
+                }
             }
         }
         .navigationDestination(isPresented: $isShowingExifSheet) {
@@ -524,6 +538,19 @@ struct EditorView: View {
             }
 
             Button {
+                withAnimation(PhotatoMotion.spring(reduceMotion: reduceMotion)) {
+                    store.setActivePosted(!store.isActivePosted)
+                }
+            } label: {
+                Label(
+                    store.isActivePosted ? "Unmark as Posted" : "Mark as Posted",
+                    systemImage: store.isActivePosted ? "checkmark.circle.badge.xmark" : "checkmark.circle"
+                )
+            }
+
+            Divider()
+
+            Button {
                 Task { await store.exportToPhotosLibrary() }
             } label: {
                 Label(store.isEditingPost ? "Save Current to Photos" : "Save to Photos", systemImage: "square.and.arrow.down")
@@ -694,6 +721,21 @@ private struct ExifInspectorView: View {
 
             ExifFormFields(metadata: $store.metadata)
 
+            Section("Instagram") {
+                Toggle(
+                    "Posted to Instagram",
+                    isOn: Binding(
+                        get: { store.isActivePosted },
+                        set: { newValue in
+                            withAnimation(PhotatoMotion.spring(reduceMotion: reduceMotion)) {
+                                store.setActivePosted(newValue)
+                            }
+                        }
+                    )
+                )
+                .accessibilityIdentifier("inspectorPostedToggle")
+            }
+
             #if os(macOS)
             Section("Crop") {
                 LabeledContent("Zoom") {
@@ -778,6 +820,19 @@ private struct ExifInspectorView: View {
                     }
 
                     Button {
+                        withAnimation(PhotatoMotion.spring(reduceMotion: reduceMotion)) {
+                            store.setActivePosted(!store.isActivePosted)
+                        }
+                    } label: {
+                        Label(
+                            store.isActivePosted ? "Unmark as Posted" : "Mark as Posted",
+                            systemImage: store.isActivePosted ? "checkmark.circle.badge.xmark" : "checkmark.circle"
+                        )
+                    }
+
+                    Divider()
+
+                    Button {
                         Task { await store.exportToPhotosLibrary() }
                     } label: {
                         Label(store.isEditingPost ? "Save Current to Photos" : "Save to Photos", systemImage: "square.and.arrow.down")
@@ -854,6 +909,19 @@ private struct ExifInspectorView: View {
                             Label("Export 1080 × 1440 JPEG…", systemImage: "square.and.arrow.up")
                         }
                         .keyboardShortcut("e", modifiers: .command)
+                    }
+
+                    Divider()
+
+                    Button {
+                        withAnimation(PhotatoMotion.spring(reduceMotion: reduceMotion)) {
+                            store.setActivePosted(!store.isActivePosted)
+                        }
+                    } label: {
+                        Label(
+                            store.isActivePosted ? "Unmark as Posted" : "Mark as Posted",
+                            systemImage: store.isActivePosted ? "checkmark.circle.badge.xmark" : "checkmark.circle"
+                        )
                     }
                 } label: {
                     Group {

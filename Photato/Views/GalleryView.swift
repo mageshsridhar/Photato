@@ -313,12 +313,8 @@ struct GalleryView: View {
                 Task { await store.syncNow() }
             }
         }
-        .sheet(isPresented: $isShowingSyncSheet) {
-            SyncFolderSheet(store: store)
-                #if os(iOS)
-                .presentationDetents([.medium])
-                .presentationDragIndicator(.visible)
-                #endif
+        .navigationDestination(isPresented: $isShowingSyncSheet) {
+            SyncAndPublishingView(store: store)
         }
         .confirmationDialog(
             pendingDelete?.title ?? "Delete?",
@@ -1008,122 +1004,109 @@ private struct TactilePrintButtonStyle: ButtonStyle {
     }
 }
 
-/// Clean native sheet to connect, sync, or disconnect an iCloud Drive folder across iPhone, iPad, and Mac.
-private struct SyncFolderSheet: View {
+/// Clean native pushed view to connect, sync, or disconnect iCloud Drive and manage Instagram publishing.
+private struct SyncAndPublishingView: View {
     @Bindable var store: PhotatoStore
     @Environment(\.dismiss) private var dismiss
     @State private var isShowingFolderPicker = false
-    @State private var isShowingInstagramSettings = false
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    HStack(spacing: 12) {
-                        Image(systemName: store.isSyncEnabled ? "checkmark.icloud.fill" : "icloud")
-                            .contentTransition(.symbolEffect(.replace))
-                            .font(.title2)
-                            .foregroundStyle(store.isSyncEnabled ? Color.accentColor : .secondary)
+        Form {
+            Section {
+                HStack(spacing: 12) {
+                    Image(systemName: store.isSyncEnabled ? "checkmark.icloud.fill" : "icloud")
+                        .contentTransition(.symbolEffect(.replace))
+                        .font(.title2)
+                        .foregroundStyle(store.isSyncEnabled ? Color.accentColor : .secondary)
 
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(store.isSyncEnabled ? (store.syncFolderName ?? "iCloud Drive") : "Local Only")
-                                .font(.headline)
-                            Text(statusSubtitle)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Spacer()
-
-                        if store.isSyncing {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(store.isSyncEnabled ? (store.syncFolderName ?? "iCloud Drive") : "Local Only")
+                            .font(.headline)
+                        Text(statusSubtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    .padding(.vertical, 4)
-                } footer: {
-                    Text("Pick the same folder inside iCloud Drive (for example, iCloud Drive / Photato) on your iPhone, iPad, and Mac. Existing local photos copy in automatically.")
-                }
 
-                Section {
-                    Button {
-                        isShowingFolderPicker = true
-                    } label: {
-                        Label(
-                            store.isSyncEnabled ? "Change Sync Folder…" : "Choose iCloud Drive Folder…",
-                            systemImage: "folder"
-                        )
-                    }
-                    .disabled(store.isSyncing)
-                    .accessibilityIdentifier("chooseSyncFolderButton")
+                    Spacer()
 
-                    if store.isSyncEnabled {
-                        Button {
-                            Task { await store.syncNow() }
-                        } label: {
-                            Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                        .disabled(store.isSyncing)
-                        .accessibilityIdentifier("syncNowButton")
+                    if store.isSyncing {
+                        ProgressView()
+                            .controlSize(.small)
                     }
                 }
+                .padding(.vertical, 4)
+            } footer: {
+                Text("Pick the same folder inside iCloud Drive (for example, iCloud Drive / Photato) on your iPhone, iPad, and Mac. Existing local photos copy in automatically.")
+            }
+
+            Section {
+                Button {
+                    isShowingFolderPicker = true
+                } label: {
+                    Label(
+                        store.isSyncEnabled ? "Change Sync Folder…" : "Choose iCloud Drive Folder…",
+                        systemImage: "folder"
+                    )
+                }
+                .disabled(store.isSyncing)
+                .accessibilityIdentifier("chooseSyncFolderButton")
 
                 if store.isSyncEnabled {
-                    Section {
-                        Button(role: .destructive) {
-                            Task {
-                                await store.disconnectSyncFolder()
-                                dismiss()
-                            }
-                        } label: {
-                            Label("Disconnect Sync Folder", systemImage: "icloud.slash")
-                        }
-                        .disabled(store.isSyncing)
-                        .accessibilityIdentifier("disconnectSyncButton")
-                    } footer: {
-                        Text("Disconnecting switches back to local storage on this device without deleting anything from iCloud Drive.")
-                    }
-                }
-
-                Section("Instagram Direct Publishing") {
                     Button {
-                        isShowingInstagramSettings = true
+                        Task { await store.syncNow() }
                     } label: {
-                        HStack {
-                            Label(
-                                store.isInstagramReady
-                                    ? "@\(store.instagramAccount?.username ?? "instagram")"
-                                    : "Connect Instagram & Backblaze B2…",
-                                systemImage: store.isInstagramReady ? "checkmark.circle.fill" : "paperplane"
-                            )
-                            Spacer()
-                            Text(store.isInstagramReady ? "Ready" : "Set Up")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                        Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
                     }
-                    .accessibilityIdentifier("openInstagramSettingsFromSyncSheet")
+                    .disabled(store.isSyncing)
+                    .accessibilityIdentifier("syncNowButton")
                 }
             }
-            #if os(macOS)
-            .formStyle(.grouped)
-            #endif
-            .navigationTitle("Sync & Publishing")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+
+            if store.isSyncEnabled {
+                Section {
+                    Button(role: .destructive) {
+                        Task {
+                            await store.disconnectSyncFolder()
+                            dismiss()
+                        }
+                    } label: {
+                        Label("Disconnect Sync Folder", systemImage: "icloud.slash")
+                    }
+                    .disabled(store.isSyncing)
+                    .accessibilityIdentifier("disconnectSyncButton")
+                } footer: {
+                    Text("Disconnecting switches back to local storage on this device without deleting anything from iCloud Drive.")
                 }
+            }
+
+            Section("Instagram Direct Publishing") {
+                NavigationLink {
+                    InstagramSettingsView(store: store)
+                } label: {
+                    HStack {
+                        Label(
+                            store.isInstagramReady
+                                ? "@\(store.instagramAccount?.username ?? "instagram")"
+                                : "Connect Instagram & Backblaze B2…",
+                            systemImage: store.isInstagramReady ? "checkmark.circle.fill" : "paperplane"
+                        )
+                        Spacer()
+                        Text(store.isInstagramReady ? "Ready" : "Set Up")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityIdentifier("openInstagramSettingsFromSyncSheet")
             }
         }
         #if os(macOS)
-        .frame(minWidth: 420, minHeight: 380)
+        .formStyle(.grouped)
         #endif
-        .sheet(isPresented: $isShowingInstagramSettings) {
-            InstagramSettingsSheet(store: store)
-        }
+        .navigationTitle("Sync & Publishing")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+        #endif
         .fileImporter(
             isPresented: $isShowingFolderPicker,
             allowedContentTypes: [.folder],

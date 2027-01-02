@@ -178,12 +178,12 @@ struct InsightsView: View {
                 }
             }
         }
-        .sheet(isPresented: $isShowingInstagramSettings) {
-            InstagramSettingsSheet(store: store)
+        .navigationDestination(isPresented: $isShowingInstagramSettings) {
+            InstagramSettingsView(store: store)
         }
-        .sheet(item: $selectedPost) { post in
+        .navigationDestination(item: $selectedPost) { post in
             let current = store.publishedPosts.first(where: { $0.id == post.id }) ?? post
-            PublishedPostDetailSheet(
+            PublishedPostDetailView(
                 store: store,
                 post: current,
                 localPhoto: matchingLocalPhoto(for: current),
@@ -193,10 +193,6 @@ struct InsightsView: View {
                     Task { await store.refreshInsights(importFromInstagram: false) }
                 }
             )
-            #if os(iOS)
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-            #endif
         }
         .confirmationDialog(
             "Remove from Insights?",
@@ -510,7 +506,7 @@ private struct CompactMetricCell: View {
     }
 }
 
-private struct PublishedPostDetailSheet: View {
+private struct PublishedPostDetailView: View {
     @Bindable var store: PhotatoStore
     let post: PublishedInstagramPost
     let localPhoto: FramedPhoto?
@@ -518,15 +514,13 @@ private struct PublishedPostDetailSheet: View {
     let isRefreshing: Bool
     let onRefresh: () -> Void
 
-    @Environment(\.dismiss) private var dismiss
     @State private var comments: [InstagramComment] = []
     @State private var isLoadingComments = false
     @State private var commentsError: String?
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
+        Form {
+            Section {
                     HStack(spacing: 14) {
                         Group {
                             if let localPhoto {
@@ -644,19 +638,11 @@ private struct PublishedPostDetailSheet: View {
             .navigationTitle("Post Insights")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .tabBar)
             #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
             .task(id: post.id) {
                 await loadComments()
             }
-        }
-        #if os(macOS)
-        .frame(minWidth: 440, minHeight: 520)
-        #endif
     }
 
     private func loadComments() async {

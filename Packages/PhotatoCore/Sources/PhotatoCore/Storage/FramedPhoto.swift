@@ -10,6 +10,7 @@ public struct FramedPhoto: Identifiable, Codable, Equatable, Hashable, Sendable 
     public var metadata: PhotoMetadata
     public var crop: CropState
     public var mat: MatStyle
+    public var isPostedToInstagram: Bool?
 
     public init(
         id: UUID = UUID(),
@@ -19,7 +20,8 @@ public struct FramedPhoto: Identifiable, Codable, Equatable, Hashable, Sendable 
         thumbnailFilename: String? = nil,
         metadata: PhotoMetadata,
         crop: CropState = .identity,
-        mat: MatStyle = .white
+        mat: MatStyle = .white,
+        isPostedToInstagram: Bool? = nil
     ) {
         self.id = id
         let normalizedCreated = Date(timeIntervalSince1970: createdAt.timeIntervalSince1970.rounded())
@@ -31,6 +33,7 @@ public struct FramedPhoto: Identifiable, Codable, Equatable, Hashable, Sendable 
         self.metadata = metadata
         self.crop = crop.clamped()
         self.mat = mat
+        self.isPostedToInstagram = isPostedToInstagram
     }
 }
 
@@ -41,13 +44,15 @@ public struct PhotoPost: Identifiable, Codable, Equatable, Hashable, Sendable {
     public let createdAt: Date
     public var updatedAt: Date
     public var photoIDs: [UUID]
+    public var isPostedToInstagram: Bool?
 
     public init(
         id: UUID = UUID(),
         name: String,
         createdAt: Date = Date(),
         updatedAt: Date? = nil,
-        photoIDs: [UUID]
+        photoIDs: [UUID],
+        isPostedToInstagram: Bool? = nil
     ) {
         self.id = id
         self.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -56,6 +61,7 @@ public struct PhotoPost: Identifiable, Codable, Equatable, Hashable, Sendable {
         self.createdAt = normalizedCreated
         self.updatedAt = normalizedUpdated
         self.photoIDs = photoIDs
+        self.isPostedToInstagram = isPostedToInstagram
     }
 }
 

@@ -546,6 +546,17 @@ struct GalleryView: View {
                 Label("Ungroup Photos", systemImage: "rectangle.grid.2x2")
             }
 
+            Button {
+                withAnimation(PhotatoMotion.spring(reduceMotion: reduceMotion)) {
+                    store.setPosted(!isPosted, for: post)
+                }
+            } label: {
+                Label(
+                    isPosted ? "Unmark as Posted" : "Mark as Posted",
+                    systemImage: isPosted ? "checkmark.circle.badge.xmark" : "checkmark.circle"
+                )
+            }
+
             Divider()
 
             Button(role: .destructive) {
@@ -607,6 +618,17 @@ struct GalleryView: View {
                 isShowingNewPostAlert = true
             } label: {
                 Label("Create Post…", systemImage: "square.stack")
+            }
+
+            Button {
+                withAnimation(PhotatoMotion.spring(reduceMotion: reduceMotion)) {
+                    store.setPosted(!isPosted, for: item)
+                }
+            } label: {
+                Label(
+                    isPosted ? "Unmark as Posted" : "Mark as Posted",
+                    systemImage: isPosted ? "checkmark.circle.badge.xmark" : "checkmark.circle"
+                )
             }
 
             Button(role: .destructive) {
@@ -969,14 +991,23 @@ private struct GalleryPrintCard: View {
                 }
                 .overlay(alignment: .bottomTrailing) {
                     if isPosted {
-                        Image(systemName: "paperplane.fill")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(5)
-                            .background(.black.opacity(0.62), in: Circle())
-                            .padding(.trailing, 8)
-                            .padding(.bottom, 22)
-                            .accessibilityLabel("Posted to Instagram")
+                        HStack(spacing: 3) {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 9, weight: .bold))
+                            Text("Posted")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3.5)
+                        .background(.black.opacity(0.66), in: Capsule())
+                        .overlay {
+                            Capsule()
+                                .strokeBorder(.white.opacity(0.18), lineWidth: 0.75)
+                        }
+                        .padding(.trailing, 8)
+                        .padding(.bottom, 22)
+                        .accessibilityLabel("Posted to Instagram")
                     }
                 }
         }

@@ -201,6 +201,18 @@ public struct GalleryStore: Sendable {
     }
 
     @discardableResult
+    public func setPostPosted(id: UUID, isPosted: Bool) throws -> PhotoPost {
+        try migrateLegacyCatalogIfNeeded()
+        let fileURL = postFileURL(id: id)
+        guard var post: PhotoPost = readJSON(at: fileURL) else {
+            throw GalleryStoreError.postNotFound(id)
+        }
+        post.isPostedToInstagram = isPosted ? true : nil
+        try writeJSON(post, to: fileURL)
+        return post
+    }
+
+    @discardableResult
     public func updatePostPhotos(id: UUID, photoIDs: [UUID]) throws -> PhotoPost {
         try migrateLegacyCatalogIfNeeded()
         let fileURL = postFileURL(id: id)

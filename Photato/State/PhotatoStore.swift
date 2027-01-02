@@ -160,11 +160,43 @@ final class PhotatoStore {
     }
 
     func isPosted(photoID: UUID) -> Bool {
-        postedPhotoIDs.contains(photoID)
+        if postedPhotoIDs.contains(photoID) { return true }
+        return items.first(where: { $0.id == photoID })?.isPostedToInstagram == true
     }
 
     func isPosted(postID: UUID) -> Bool {
-        postedPostIDs.contains(postID)
+        if postedPostIDs.contains(postID) { return true }
+        return posts.first(where: { $0.id == postID })?.isPostedToInstagram == true
+    }
+
+    func setPosted(_ posted: Bool, for item: FramedPhoto) {
+        guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
+        items[idx].isPostedToInstagram = posted ? true : nil
+        let snapshot = items[idx]
+        if !posted {
+            postedPhotoIDs.remove(item.id)
+        }
+        rebuildGalleryEntries()
+
+        let storeRef = galleryStore
+        enqueueDiskWrite {
+            _ = try? storeRef.update(item: snapshot, thumbnailData: nil)
+        }
+    }
+
+    func setPosted(_ posted: Bool, for post: PhotoPost) {
+        guard let idx = posts.firstIndex(where: { $0.id == post.id }) else { return }
+        posts[idx].isPostedToInstagram = posted ? true : nil
+        if !posted {
+            postedPostIDs.remove(post.id)
+        }
+        rebuildGalleryEntries()
+
+        let storeRef = galleryStore
+        let postID = post.id
+        enqueueDiskWrite {
+            _ = try? storeRef.setPostPosted(id: postID, isPosted: posted)
+        }
     }
 
     var activeItemID: UUID?
@@ -1093,9 +1125,26 @@ final class PhotatoStore {
             updatedList.insert(record, at: 0)
             applyPublishedPosts(updatedList)
 
+            if let sourcePostID, let postIdx = posts.firstIndex(where: { $0.id == sourcePostID }) {
+                posts[postIdx].isPostedToInstagram = true
+                rebuildGalleryEntries()
+            } else if let firstPhotoID = sourcePhotoIDs.first,
+                      let itemIdx = items.firstIndex(where: { $0.id == firstPhotoID }) {
+                items[itemIdx].isPostedToInstagram = true
+                rebuildGalleryEntries()
+            }
+
             let storeRef = galleryStore
+            let updatedItemSnapshot = sourcePostID == nil
+                ? sourcePhotoIDs.first.flatMap { id in items.first(where: { $0.id == id }) }
+                : nil
             enqueueDiskWrite {
                 try? storeRef.savePublishedPost(record)
+                if let sourcePostID {
+                    _ = try? storeRef.setPostPosted(id: sourcePostID, isPosted: true)
+                } else if let updatedItemSnapshot {
+                    _ = try? storeRef.update(item: updatedItemSnapshot, thumbnailData: nil)
+                }
             }
 
             let message = jpegs.count > 1

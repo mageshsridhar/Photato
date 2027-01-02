@@ -87,7 +87,17 @@ struct GalleryView: View {
     ]
 
     private var isGalleryEmpty: Bool {
-        store.galleryEntries.isEmpty
+        store.hasCompletedInitialLoad && store.galleryEntries.isEmpty
+    }
+
+    private var isGalleryLoading: Bool {
+        store.isInitialGalleryLoading
+    }
+
+    private var galleryDisplayState: Int {
+        if isGalleryLoading { return 0 }
+        if isGalleryEmpty { return 1 }
+        return 2
     }
 
     private var galleryEntryIDs: [UUID] {
@@ -98,7 +108,11 @@ struct GalleryView: View {
         ZStack(alignment: .bottom) {
             galleryBackground
 
-            if isGalleryEmpty {
+            if isGalleryLoading {
+                loadingGallery
+                    .transition(.opacity)
+                    .zIndex(0)
+            } else if isGalleryEmpty {
                 emptyGallery
                     .transition(.opacity.combined(with: reduceMotion ? .identity : .scale(scale: 0.94)))
                     .zIndex(0)
@@ -155,7 +169,7 @@ struct GalleryView: View {
                 .zIndex(3)
             }
         }
-        .animation(PhotatoMotion.spring(reduceMotion: reduceMotion, expressive: true), value: isGalleryEmpty)
+        .animation(PhotatoMotion.spring(reduceMotion: reduceMotion, expressive: true), value: galleryDisplayState)
         .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: isSelecting)
         .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.statusMessage)
         .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.isImportingBatch)
@@ -522,7 +536,7 @@ struct GalleryView: View {
                 endRadius: 340
             )
             .opacity(isGalleryEmpty ? 1 : 0)
-            .animation(PhotatoMotion.spring(reduceMotion: reduceMotion, expressive: true), value: isGalleryEmpty)
+            .animation(PhotatoMotion.spring(reduceMotion: reduceMotion, expressive: true), value: galleryDisplayState)
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
@@ -711,6 +725,22 @@ struct GalleryView: View {
         }
     }
 
+    /// Calm initial loading state shown while iCloud Drive finishes reading the gallery on launch.
+    private var loadingGallery: some View {
+        VStack(spacing: 14) {
+            ProgressView()
+                .controlSize(.regular)
+
+            Text(store.isSyncEnabled ? "Loading \(store.syncFolderName ?? "iCloud") gallery…" : "Loading gallery…")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Loading gallery")
+    }
+
     /// Snapseed-inspired cascading print stack + Polaroid-inspired interactive hero mat empty state.
     private var emptyGallery: some View {
         VStack(spacing: 24) {
@@ -896,7 +926,8 @@ private struct GalleryPostStackCard: View {
                     let third = photos[2]
                     ThumbnailImageView(
                         url: galleryStore.thumbnailURL(for: third),
-                        cacheKey: "\(third.id.uuidString)-\(third.updatedAt.timeIntervalSince1970)"
+                        cacheKey: "\(third.id.uuidString)-\(third.updatedAt.timeIntervalSince1970)",
+                        showsSpinner: false
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
                     .background {
@@ -913,7 +944,8 @@ private struct GalleryPostStackCard: View {
                     let second = photos[1]
                     ThumbnailImageView(
                         url: galleryStore.thumbnailURL(for: second),
-                        cacheKey: "\(second.id.uuidString)-\(second.updatedAt.timeIntervalSince1970)"
+                        cacheKey: "\(second.id.uuidString)-\(second.updatedAt.timeIntervalSince1970)",
+                        showsSpinner: false
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
                     .background {

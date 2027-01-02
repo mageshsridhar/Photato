@@ -60,7 +60,8 @@ nonisolated final class ThumbnailCache: @unchecked Sendable {
            let cachedAura = cache.aura(forKey: cacheKey) {
             return (cachedImage, cachedAura)
         }
-        guard let decoded = ImageLoader.loadOrientedCGImage(from: url, maxPixelSize: 640) else {
+        guard let data = try? GalleryStore.coordinatedReadData(at: url),
+              let decoded = ImageLoader.loadOrientedCGImage(from: data, maxPixelSize: 640) else {
             return (nil, nil)
         }
         let aura = PhotoAuraPalette.extract(from: decoded)

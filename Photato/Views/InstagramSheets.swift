@@ -37,7 +37,6 @@ struct InstagramComposeView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(store.isPublishingToInstagram)
-        .toolbar(.hidden, for: .tabBar)
         #endif
         .toolbar {
             if store.isInstagramReady {
@@ -217,7 +216,6 @@ struct InstagramSettingsView: View {
         .navigationTitle("Instagram Publishing")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .tabBar)
         #endif
     }
 

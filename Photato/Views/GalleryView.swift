@@ -1105,7 +1105,6 @@ private struct SyncAndPublishingView: View {
         .navigationTitle("Sync & Publishing")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .tabBar)
         #endif
         .fileImporter(
             isPresented: $isShowingFolderPicker,

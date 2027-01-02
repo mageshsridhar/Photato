@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 struct EditorView: View {
     @Bindable var store: PhotatoStore
+    var onClose: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -167,6 +168,18 @@ struct EditorView: View {
         #endif
         .toolbar {
             #if os(iOS)
+            if let onClose {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        onClose()
+                    } label: {
+                        Image(systemName: "chevron.backward")
+                    }
+                    .accessibilityLabel("Back to Gallery")
+                    .accessibilityIdentifier("editorBackButton")
+                }
+            }
+
             if store.isEditingPost {
                 ToolbarItem(placement: .principal) {
                     Button {
@@ -884,7 +897,6 @@ private struct ExifEditorView: View {
         .navigationTitle("EXIF Details")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .tabBar)
         #endif
     }
 }

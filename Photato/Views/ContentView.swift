@@ -1,10 +1,18 @@
 import PhotatoCore
 import SwiftUI
 
-enum EditorRoute: Hashable {
+enum EditorRoute: Identifiable, Hashable {
     case existing(UUID)
     case post(UUID)
     case newPhoto
+
+    var id: String {
+        switch self {
+        case .existing(let uuid): "existing-\(uuid.uuidString)"
+        case .post(let uuid): "post-\(uuid.uuidString)"
+        case .newPhoto: "new-photo"
+        }
+    }
 }
 
 enum AppTab: Hashable {
@@ -45,9 +53,11 @@ struct ContentView: View {
                             Task { await store.openPost(post) }
                         }
                     )
-                    .navigationDestination(item: $activeRoute) { route in
-                        editorDestination(for: route)
+                    #if os(macOS)
+                    .navigationDestination(item: $activeRoute) { _ in
+                        EditorView(store: store)
                     }
+                    #endif
                 }
             }
 
@@ -57,28 +67,30 @@ struct ContentView: View {
                 }
             }
         }
-    }
-
-    @ViewBuilder
-    private func editorDestination(for route: EditorRoute) -> some View {
         #if os(iOS)
-        Group {
-            switch route {
-            case .existing(let id):
-                EditorView(store: store)
-                    .navigationTransition(.zoom(sourceID: id, in: heroNamespace))
-            case .post(let postID):
-                EditorView(store: store)
-                    .navigationTransition(.zoom(sourceID: postID, in: heroNamespace))
-            case .newPhoto:
-                EditorView(store: store)
-            }
+        .fullScreenCover(item: $activeRoute) { route in
+            editorCover(for: route)
         }
-        .toolbar(.hidden, for: .tabBar)
-        #else
-        EditorView(store: store)
         #endif
     }
+
+    #if os(iOS)
+    @ViewBuilder
+    private func editorCover(for route: EditorRoute) -> some View {
+        let stack = NavigationStack {
+            EditorView(store: store, onClose: { activeRoute = nil })
+        }
+
+        switch route {
+        case .existing(let id):
+            stack.navigationTransition(.zoom(sourceID: id, in: heroNamespace))
+        case .post(let postID):
+            stack.navigationTransition(.zoom(sourceID: postID, in: heroNamespace))
+        case .newPhoto:
+            stack
+        }
+    }
+    #endif
 }
 
 #Preview {

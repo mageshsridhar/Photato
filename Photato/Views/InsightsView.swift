@@ -514,135 +514,319 @@ private struct PublishedPostDetailView: View {
     let isRefreshing: Bool
     let onRefresh: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     @State private var comments: [InstagramComment] = []
     @State private var isLoadingComments = false
     @State private var commentsError: String?
+    @State private var aura: PhotoAuraPalette = .neutralWarm
+
+    private var cardSurface: Color {
+        colorScheme == .dark ? Color(white: 0.11) : Color.white
+    }
+
+    private var cardStroke: Color {
+        Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06)
+    }
 
     var body: some View {
-        Form {
-            Section {
-                    HStack(spacing: 14) {
-                        Group {
-                            if let localPhoto {
-                                ThumbnailImageView(
-                                    url: galleryStore.thumbnailURL(for: localPhoto),
-                                    cacheKey: "\(localPhoto.id.uuidString)-\(localPhoto.updatedAt.timeIntervalSince1970)"
-                                )
-                            } else if let remote = post.remoteImageURL, let url = URL(string: remote) {
-                                AsyncImage(url: url) { phase in
-                                    if case .success(let image) = phase {
-                                        image.resizable().scaledToFill()
-                                    } else {
-                                        Rectangle().fill(.quaternary)
-                                    }
-                                }
-                            } else {
-                                Rectangle().fill(.quaternary)
-                            }
-                        }
-                        .frame(width: 68, height: 90)
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        ZStack {
+            AmbientPhotoAuraBackground(palette: aura)
+                .opacity(0.65)
+                .animation(PhotatoMotion.spring(reduceMotion: reduceMotion, expressive: true), value: aura)
 
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("@\(post.username)")
-                                .font(.subheadline.weight(.semibold))
-                            Text("\(post.formatLabel) · \(post.publishedAt.formatted(date: .abbreviated, time: .shortened))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            if let rate = post.insights?.engagementRate {
-                                Text("Engagement rate: \(String(format: "%.1f", rate * 100))%")
-                                    .font(.caption.weight(.medium).monospacedDigit())
-                                    .foregroundStyle(Color.accentColor)
-                            }
-                        }
-                    }
-                    .padding(.vertical, 4)
-
-                    if !post.caption.isEmpty {
-                        Text(post.caption)
-                            .font(.subheadline)
-                    }
-                }
-
-                if let insights = post.insights {
-                    Section("Insights") {
-                        LabeledContent("Views", value: insights.views.formatted())
-                        LabeledContent("Reach", value: insights.reach.formatted())
-                        LabeledContent("Likes", value: insights.likes.formatted())
-                        LabeledContent("Comments", value: insights.comments.formatted())
-                        LabeledContent("Saves", value: insights.saved.formatted())
-                        LabeledContent("Shares", value: insights.shares.formatted())
-                        LabeledContent("Total Interactions", value: insights.totalInteractions.formatted())
-                    }
-                }
-
-                Section {
-                    if isLoadingComments {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("Loading comments…")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                    } else if let commentsError {
-                        Text(commentsError)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else if comments.isEmpty {
-                        Text("No comments yet.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+            ScrollView {
+                VStack(spacing: 22) {
+                    heroHeader
+                    if let insights = post.insights {
+                        reachSpotlightCard(insights)
+                        interactionsGrid(insights)
                     } else {
-                        ForEach(comments) { comment in
-                            CommentRowView(comment: comment, isReply: false)
-                            ForEach(comment.replies) { reply in
-                                CommentRowView(comment: reply, isReply: true)
-                            }
-                        }
+                        pendingInsightsCard
                     }
-                } header: {
-                    HStack {
-                        Text("Comments")
-                        if !comments.isEmpty {
-                            Text("(\(comments.count))")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
+                    commentsCard
                 }
-
-                Section {
-                    if let permalink = post.permalink, let url = URL(string: permalink) {
-                        Link(destination: url) {
-                            Label("Open on Instagram", systemImage: "arrow.up.right.square")
-                        }
-                    }
-
-                    Button {
-                        onRefresh()
-                        Task { await loadComments() }
-                    } label: {
-                        HStack {
-                            Label("Refresh Insights & Comments", systemImage: "arrow.clockwise")
-                            if isRefreshing || isLoadingComments {
-                                Spacer()
-                                ProgressView().controlSize(.small)
-                            }
-                        }
-                    }
-                    .disabled(isRefreshing || isLoadingComments)
-                }
+                .padding(.horizontal, 18)
+                .padding(.top, 14)
+                .padding(.bottom, 36)
+                .frame(maxWidth: 680)
+                .frame(maxWidth: .infinity)
             }
-            #if os(macOS)
-            .formStyle(.grouped)
-            #endif
-            .navigationTitle("Post Insights")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(.hidden, for: .tabBar)
-            #endif
-            .task(id: post.id) {
+            .refreshable {
+                onRefresh()
                 await loadComments()
             }
+        }
+        .navigationTitle("Post Insights")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                if let permalink = post.permalink, let url = URL(string: permalink) {
+                    Link(destination: url) {
+                        Image(systemName: "arrow.up.right.square")
+                    }
+                    .accessibilityLabel("Open on Instagram")
+                }
+
+                Button {
+                    onRefresh()
+                    Task { await loadComments() }
+                } label: {
+                    if isRefreshing || isLoadingComments {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
+                .disabled(isRefreshing || isLoadingComments)
+                .accessibilityLabel("Refresh Insights & Comments")
+            }
+        }
+        .task(id: post.id) {
+            loadLocalAura()
+            await loadComments()
+        }
+    }
+
+    private var heroHeader: some View {
+        VStack(spacing: 14) {
+            Group {
+                if let localPhoto {
+                    ThumbnailImageView(
+                        url: galleryStore.thumbnailURL(for: localPhoto),
+                        cacheKey: "\(localPhoto.id.uuidString)-\(localPhoto.updatedAt.timeIntervalSince1970)"
+                    )
+                } else if let remote = post.remoteImageURL, let url = URL(string: remote) {
+                    AsyncImage(url: url) { phase in
+                        if case .success(let image) = phase {
+                            image.resizable().scaledToFill()
+                        } else {
+                            Rectangle().fill(.quaternary)
+                        }
+                    }
+                } else {
+                    ZStack {
+                        Rectangle().fill(.quaternary)
+                        Image(systemName: "photo")
+                            .font(.title2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .aspectRatio(3.0 / 4.0, contentMode: .fit)
+            .frame(width: 196)
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .background {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(Color.white)
+                    .shadow(color: .black.opacity(0.18), radius: 18, y: 10)
+            }
+
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Text("@\(post.username)")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.primary)
+
+                    Text("·")
+                        .foregroundStyle(.tertiary)
+
+                    Text(post.formatLabel)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+
+                    if post.publishedFromPhotato {
+                        Text("Photato")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    }
+                }
+
+                Text(post.publishedAt.formatted(date: .abbreviated, time: .shortened))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                if !post.caption.isEmpty {
+                    Text(post.caption)
+                        .font(.subheadline)
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.center)
+                        .lineSpacing(3)
+                        .frame(maxWidth: 420)
+                        .padding(.top, 2)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func reachSpotlightCard(_ insights: InstagramPostInsights) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Views", systemImage: "eye")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Text(insights.views.formatted())
+                        .font(.system(size: 30, weight: .bold, design: .default).monospacedDigit())
+                        .foregroundStyle(.primary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Divider()
+                    .frame(height: 44)
+                    .opacity(0.5)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Reach", systemImage: "person.2")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Text(insights.reach.formatted())
+                        .font(.system(size: 30, weight: .bold, design: .default).monospacedDigit())
+                        .foregroundStyle(.primary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 12)
+            }
+
+            let interactionSum = max(insights.totalInteractions, insights.likes + insights.comments + insights.saved + insights.shares)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Interactions")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    Spacer()
+
+                    if let rate = insights.engagementRate {
+                        Text("\(String(format: "%.1f", rate * 100))% engagement")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    }
+
+                    Text(interactionSum.formatted())
+                        .font(.footnote.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.primary)
+                }
+
+                InteractionBreakdownBar(
+                    likes: insights.likes,
+                    comments: insights.comments,
+                    saves: insights.saved,
+                    shares: insights.shares
+                )
+            }
+        }
+        .padding(18)
+        .background(cardSurface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(cardStroke, lineWidth: 1)
+        }
+    }
+
+    private func interactionsGrid(_ insights: InstagramPostInsights) -> some View {
+        let columns = [GridItem(.adaptive(minimum: 140), spacing: 12)]
+        return LazyVGrid(columns: columns, spacing: 12) {
+            DetailMetricTile(title: "Likes", value: insights.likes, icon: "heart.fill", tint: .pink)
+            DetailMetricTile(title: "Comments", value: insights.comments, icon: "bubble.right.fill", tint: .blue)
+            DetailMetricTile(title: "Saves", value: insights.saved, icon: "bookmark.fill", tint: .orange)
+            DetailMetricTile(title: "Shares", value: insights.shares, icon: "arrowshape.turn.up.right.fill", tint: .teal)
+        }
+    }
+
+    private var pendingInsightsCard: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "chart.bar")
+                .foregroundStyle(.secondary)
+            Text("Pull down or tap refresh to load Instagram insights.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Spacer()
+        }
+        .padding(16)
+        .background(cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(cardStroke, lineWidth: 1)
+        }
+    }
+
+    private var commentsCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("Comments", systemImage: "bubble.left.and.bubble.right")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+
+                if !comments.isEmpty {
+                    Text("\(comments.count)")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.primary.opacity(0.07), in: Capsule())
+                }
+
+                Spacer()
+
+                if isLoadingComments {
+                    ProgressView().controlSize(.small)
+                }
+            }
+
+            if isLoadingComments && comments.isEmpty {
+                Text("Loading comments…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
+            } else if let commentsError {
+                Text(commentsError)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if comments.isEmpty {
+                Text("No comments yet.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 4)
+            } else {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(Array(comments.enumerated()), id: \.element.id) { index, comment in
+                        if index > 0 {
+                            Divider().opacity(0.45)
+                        }
+                        CommentRowView(comment: comment, isReply: false)
+                        ForEach(comment.replies) { reply in
+                            CommentRowView(comment: reply, isReply: true)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardSurface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(cardStroke, lineWidth: 1)
+        }
+    }
+
+    private func loadLocalAura() {
+        guard let localPhoto else { return }
+        let key = "\(localPhoto.id.uuidString)-\(localPhoto.updatedAt.timeIntervalSince1970)"
+        if let cached = ThumbnailCache.shared.aura(forKey: key) {
+            aura = cached
+        }
     }
 
     private func loadComments() async {
@@ -658,30 +842,140 @@ private struct PublishedPostDetailView: View {
     }
 }
 
+private struct DetailMetricTile: View {
+    let title: String
+    let value: Int
+    let icon: String
+    let tint: Color
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Image(systemName: icon)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(tint)
+                .frame(width: 28, height: 28)
+                .background(tint.opacity(0.13), in: Circle())
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(value.formatted())
+                    .font(.title3.weight(.bold).monospacedDigit())
+                    .foregroundStyle(.primary)
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(
+            colorScheme == .dark ? Color(white: 0.11) : Color.white,
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06), lineWidth: 1)
+        }
+    }
+}
+
+private struct InteractionBreakdownBar: View {
+    let likes: Int
+    let comments: Int
+    let saves: Int
+    let shares: Int
+
+    private var segments: [(Color, Int)] {
+        [
+            (.pink, likes),
+            (.blue, comments),
+            (.orange, saves),
+            (.teal, shares)
+        ].filter { $0.1 > 0 }
+    }
+
+    private var total: Int {
+        max(1, likes + comments + saves + shares)
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let available = max(0, proxy.size.width - CGFloat(max(0, segments.count - 1)) * 3)
+            HStack(spacing: 3) {
+                if segments.isEmpty {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.08))
+                } else {
+                    ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                        let width = max(6, available * CGFloat(segment.1) / CGFloat(total))
+                        Capsule()
+                            .fill(segment.0.opacity(0.85))
+                            .frame(width: width)
+                    }
+                }
+            }
+        }
+        .frame(height: 7)
+        .accessibilityHidden(true)
+    }
+}
+
 private struct CommentRowView: View {
     let comment: InstagramComment
     let isReply: Bool
 
+    private var initial: String {
+        String(comment.username.prefix(1)).uppercased()
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Text("@\(comment.username)")
-                    .font(.caption.weight(.semibold))
-                Spacer()
-                if comment.likeCount > 0 {
-                    Label("\(comment.likeCount)", systemImage: "heart")
-                        .font(.caption2.monospacedDigit())
+        HStack(alignment: .top, spacing: 10) {
+            if isReply {
+                Capsule()
+                    .fill(Color.primary.opacity(0.14))
+                    .frame(width: 2)
+                    .padding(.leading, 12)
+            }
+
+            Circle()
+                .fill(Color.primary.opacity(0.09))
+                .frame(width: isReply ? 24 : 28, height: isReply ? 24 : 28)
+                .overlay {
+                    Text(initial)
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
-                Text(comment.timestamp.formatted(date: .abbreviated, time: .shortened))
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text("@\(comment.username)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+
+                    Text(comment.timestamp.formatted(date: .abbreviated, time: .shortened))
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+
+                    Spacer()
+
+                    if comment.likeCount > 0 {
+                        HStack(spacing: 2) {
+                            Image(systemName: "heart.fill")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.pink.opacity(0.8))
+                            Text("\(comment.likeCount)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                Text(comment.text)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Text(comment.text)
-                .font(.subheadline)
-                .foregroundStyle(.primary)
         }
-        .padding(.leading, isReply ? 20 : 0)
-        .padding(.vertical, 2)
     }
 }

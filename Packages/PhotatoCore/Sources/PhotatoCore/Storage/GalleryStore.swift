@@ -29,6 +29,7 @@ public struct GalleryStore: Sendable {
     private var postsDirectory: URL { rootURL.appendingPathComponent("posts", isDirectory: true) }
     private var originalsDirectory: URL { rootURL.appendingPathComponent("originals", isDirectory: true) }
     private var thumbnailsDirectory: URL { rootURL.appendingPathComponent("thumbnails", isDirectory: true) }
+    private var publishedDirectory: URL { rootURL.appendingPathComponent("published", isDirectory: true) }
 
     public func originalURL(for item: FramedPhoto) -> URL {
         originalsDirectory.appendingPathComponent(item.originalFilename)
@@ -44,6 +45,12 @@ public struct GalleryStore: Sendable {
 
     private func postFileURL(id: UUID) -> URL {
         postsDirectory.appendingPathComponent("\(id.uuidString).json")
+    }
+
+    private func publishedFileURL(id: String) -> URL {
+        let safe = id.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
+        let name = safe.isEmpty ? UUID().uuidString : safe
+        return publishedDirectory.appendingPathComponent("\(name).json")
     }
 
     // MARK: - Loading & Migration
@@ -194,6 +201,18 @@ public struct GalleryStore: Sendable {
     }
 
     @discardableResult
+    public func setPostPosted(id: UUID, isPosted: Bool) throws -> PhotoPost {
+        try migrateLegacyCatalogIfNeeded()
+        let fileURL = postFileURL(id: id)
+        guard var post: PhotoPost = readJSON(at: fileURL) else {
+            throw GalleryStoreError.postNotFound(id)
+        }
+        post.isPostedToInstagram = isPosted ? true : nil
+        try writeJSON(post, to: fileURL)
+        return post
+    }
+
+    @discardableResult
     public func updatePostPhotos(id: UUID, photoIDs: [UUID]) throws -> PhotoPost {
         try migrateLegacyCatalogIfNeeded()
         let fileURL = postFileURL(id: id)
@@ -249,6 +268,22 @@ public struct GalleryStore: Sendable {
         }
     }
 
+    // MARK: - Published Instagram Posts Tracking
+
+    public func loadPublishedPosts() throws -> [PublishedInstagramPost] {
+        loadDirectoryJSONs(in: publishedDirectory, as: PublishedInstagramPost.self)
+            .sorted { $0.publishedAt > $1.publishedAt }
+    }
+
+    public func savePublishedPost(_ post: PublishedInstagramPost) throws {
+        try ensureDirectories()
+        try writeJSON(post, to: publishedFileURL(id: post.id))
+    }
+
+    public func deletePublishedPost(id: String) throws {
+        Self.coordinatedRemove(at: publishedFileURL(id: id))
+    }
+
     // MARK: - Lossless Local -> Sync Folder Merge
 
     /// Copies items, posts, originals, and thumbnails from `source` that do not yet exist in this store.
@@ -286,6 +321,12 @@ public struct GalleryStore: Sendable {
 
         for post in sourceCatalog.posts where !existingPostIDs.contains(post.id) {
             try writeJSON(post, to: postFileURL(id: post.id))
+        }
+
+        let sourcePublished = (try? source.loadPublishedPosts()) ?? []
+        let destPublishedIDs = Set(((try? loadPublishedPosts()) ?? []).map(\.id))
+        for published in sourcePublished where !destPublishedIDs.contains(published.id) {
+            try writeJSON(published, to: publishedFileURL(id: published.id))
         }
 
         return copiedItems
@@ -495,7 +536,7 @@ public struct GalleryStore: Sendable {
 
     private func ensureDirectories() throws {
         let fm = FileManager.default
-        for dir in [rootURL, itemsDirectory, postsDirectory, originalsDirectory, thumbnailsDirectory] {
+        for dir in [rootURL, itemsDirectory, postsDirectory, originalsDirectory, thumbnailsDirectory, publishedDirectory] {
             if !fm.fileExists(atPath: dir.path) {
                 try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             }

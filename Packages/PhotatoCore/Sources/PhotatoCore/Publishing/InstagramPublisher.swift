@@ -286,6 +286,140 @@ public struct InstagramPublisher: Sendable {
         }
     }
 
+    // MARK: - Insights & Published Media Fetching
+
+    public func fetchMediaDetails(mediaID: String, credentials: InstagramCredentials) async throws -> InstagramRemoteMedia {
+        let apiBase = credentials.apiBackend.baseURL
+        var components = URLComponents(string: "\(apiBase)/\(mediaID)")!
+        components.queryItems = [
+            URLQueryItem(name: "fields", value: "id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count"),
+            URLQueryItem(name: "access_token", value: credentials.accessToken)
+        ]
+
+        var req = URLRequest(url: components.url!)
+        req.httpMethod = "GET"
+
+        let (data, resp) = try await transport.send(req)
+        guard (200..<300).contains(resp.statusCode) else {
+            throw InstagramPublishError.instagramAPIError(parseGraphError(from: data, status: resp.statusCode))
+        }
+
+        let item = try JSONDecoder().decode(IGMediaItemResponse.self, from: data)
+        return item.toRemoteMedia()
+    }
+
+    public func fetchRecentMedia(limit: Int = 25, credentials: InstagramCredentials) async throws -> [InstagramRemoteMedia] {
+        let apiBase = credentials.apiBackend.baseURL
+        var components = URLComponents(string: "\(apiBase)/\(credentials.userID)/media")!
+        components.queryItems = [
+            URLQueryItem(name: "fields", value: "id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count"),
+            URLQueryItem(name: "limit", value: String(min(max(limit, 1), 50))),
+            URLQueryItem(name: "access_token", value: credentials.accessToken)
+        ]
+
+        var req = URLRequest(url: components.url!)
+        req.httpMethod = "GET"
+
+        let (data, resp) = try await transport.send(req)
+        guard (200..<300).contains(resp.statusCode) else {
+            throw InstagramPublishError.instagramAPIError(parseGraphError(from: data, status: resp.statusCode))
+        }
+
+        let list = try JSONDecoder().decode(IGMediaListResponse.self, from: data)
+        return list.data.map { $0.toRemoteMedia() }
+    }
+
+    public func fetchMediaInsights(
+        mediaID: String,
+        fallbackLikes: Int? = nil,
+        fallbackComments: Int? = nil,
+        credentials: InstagramCredentials
+    ) async throws -> InstagramPostInsights {
+        let fullMetrics = "views,reach,likes,comments,saved,shares,total_interactions"
+        let coreMetrics = "views,reach,saved,shares,total_interactions"
+
+        let metricMap: [String: Int]
+        do {
+            metricMap = try await requestInsightsMetrics(mediaID: mediaID, metrics: fullMetrics, credentials: credentials)
+        } catch {
+            metricMap = try await requestInsightsMetrics(mediaID: mediaID, metrics: coreMetrics, credentials: credentials)
+        }
+
+        let likes = metricMap["likes"] ?? fallbackLikes ?? 0
+        let comments = metricMap["comments"] ?? fallbackComments ?? 0
+        let saved = metricMap["saved"] ?? 0
+        let shares = metricMap["shares"] ?? 0
+        let views = metricMap["views"] ?? 0
+        let reach = metricMap["reach"] ?? 0
+        let interactions = metricMap["total_interactions"] ?? (likes + comments + saved + shares)
+
+        return InstagramPostInsights(
+            views: views,
+            reach: reach,
+            likes: likes,
+            comments: comments,
+            saved: saved,
+            shares: shares,
+            totalInteractions: interactions,
+            fetchedAt: Date()
+        )
+    }
+
+    public func fetchMediaComments(
+        mediaID: String,
+        limit: Int = 50,
+        credentials: InstagramCredentials
+    ) async throws -> [InstagramComment] {
+        let apiBase = credentials.apiBackend.baseURL
+        var components = URLComponents(string: "\(apiBase)/\(mediaID)/comments")!
+        components.queryItems = [
+            URLQueryItem(name: "fields", value: "id,text,username,timestamp,like_count,replies{id,text,username,timestamp,like_count}"),
+            URLQueryItem(name: "limit", value: String(min(max(limit, 1), 50))),
+            URLQueryItem(name: "access_token", value: credentials.accessToken)
+        ]
+
+        var req = URLRequest(url: components.url!)
+        req.httpMethod = "GET"
+
+        let (data, resp) = try await transport.send(req)
+        guard (200..<300).contains(resp.statusCode) else {
+            throw InstagramPublishError.instagramAPIError(parseGraphError(from: data, status: resp.statusCode))
+        }
+
+        let decoded = try JSONDecoder().decode(IGCommentsListResponse.self, from: data)
+        return decoded.data.map { $0.toComment() }
+    }
+
+    private func requestInsightsMetrics(
+        mediaID: String,
+        metrics: String,
+        credentials: InstagramCredentials
+    ) async throws -> [String: Int] {
+        let apiBase = credentials.apiBackend.baseURL
+        var components = URLComponents(string: "\(apiBase)/\(mediaID)/insights")!
+        components.queryItems = [
+            URLQueryItem(name: "metric", value: metrics),
+            URLQueryItem(name: "access_token", value: credentials.accessToken)
+        ]
+
+        var req = URLRequest(url: components.url!)
+        req.httpMethod = "GET"
+
+        let (data, resp) = try await transport.send(req)
+        guard (200..<300).contains(resp.statusCode) else {
+            throw InstagramPublishError.instagramAPIError(parseGraphError(from: data, status: resp.statusCode))
+        }
+
+        let decoded = try JSONDecoder().decode(IGInsightsResponse.self, from: data)
+        var map: [String: Int] = [:]
+        for entry in decoded.data {
+            if let value = entry.values.first?.value {
+                map[entry.name] = value
+            }
+        }
+        return map
+    }
+
     // MARK: - Graph API Helpers
 
     private func createMediaContainer(
@@ -422,4 +556,89 @@ private struct IGErrorEnvelope: Decodable {
         let message: String?
     }
     let error: Inner?
+}
+
+private struct IGMediaListResponse: Decodable {
+    let data: [IGMediaItemResponse]
+}
+
+private struct IGMediaItemResponse: Decodable {
+    let id: String
+    let caption: String?
+    let media_type: String?
+    let media_url: String?
+    let thumbnail_url: String?
+    let permalink: String?
+    let timestamp: String?
+    let like_count: Int?
+    let comments_count: Int?
+
+    func toRemoteMedia() -> InstagramRemoteMedia {
+        InstagramRemoteMedia(
+            id: id,
+            caption: caption ?? "",
+            mediaType: media_type ?? "IMAGE",
+            mediaURL: thumbnail_url ?? media_url,
+            permalink: permalink,
+            timestamp: Self.parseInstagramTimestamp(timestamp) ?? Date(),
+            likeCount: like_count,
+            commentsCount: comments_count
+        )
+    }
+
+    static func parseInstagramTimestamp(_ raw: String?) -> Date? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = iso.date(from: raw) { return d }
+
+        let standard = ISO8601DateFormatter()
+        standard.formatOptions = [.withInternetDateTime]
+        if let d = standard.date(from: raw) { return d }
+
+        // Meta Graph API often formats offsets without a colon: "2027-01-01T18:30:00+0000"
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd'T'HH:mm:ssZ"
+        return df.date(from: raw)
+    }
+}
+
+private struct IGInsightsResponse: Decodable {
+    struct MetricValue: Decodable {
+        let value: Int?
+    }
+    struct MetricEntry: Decodable {
+        let name: String
+        let values: [MetricValue]
+    }
+    let data: [MetricEntry]
+}
+
+private struct IGCommentsListResponse: Decodable {
+    let data: [IGCommentItemResponse]
+}
+
+private struct IGCommentItemResponse: Decodable {
+    struct RepliesEnvelope: Decodable {
+        let data: [IGCommentItemResponse]
+    }
+
+    let id: String
+    let text: String?
+    let username: String?
+    let timestamp: String?
+    let like_count: Int?
+    let replies: RepliesEnvelope?
+
+    func toComment() -> InstagramComment {
+        InstagramComment(
+            id: id,
+            username: username ?? "instagram",
+            text: text ?? "",
+            timestamp: IGMediaItemResponse.parseInstagramTimestamp(timestamp) ?? Date(),
+            likeCount: like_count ?? 0,
+            replies: (replies?.data ?? []).map { $0.toComment() }
+        )
+    }
 }

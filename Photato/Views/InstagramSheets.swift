@@ -1,14 +1,13 @@
 import PhotatoCore
 import SwiftUI
 
-/// Native compose sheet for publishing a single 3:4 print or multi-photo Post carousel directly to Instagram.
-struct InstagramComposeSheet: View {
+/// Native pushed compose view for publishing a single 3:4 print or multi-photo Post carousel directly to Instagram.
+struct InstagramComposeView: View {
     @Bindable var store: PhotatoStore
     let includeAllPostSlides: Bool
 
     @Environment(\.dismiss) private var dismiss
     @State private var caption = ""
-    @State private var isShowingSettings = false
     @State private var publishError: String?
 
     private var slideItems: [FramedPhoto] {
@@ -27,42 +26,30 @@ struct InstagramComposeSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if !store.isInstagramReady {
-                    setupPrompt
-                } else {
-                    composeForm
-                }
-            }
-            .navigationTitle(isCarousel ? "Post Carousel" : "Post to Instagram")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .disabled(store.isPublishingToInstagram)
-                }
-
-                if store.isInstagramReady {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            isShowingSettings = true
-                        } label: {
-                            Image(systemName: "gearshape")
-                        }
-                        .disabled(store.isPublishingToInstagram)
-                        .accessibilityLabel("Instagram Connection Settings")
-                    }
-                }
+        Group {
+            if !store.isInstagramReady {
+                setupPrompt
+            } else {
+                composeForm
             }
         }
-        #if os(macOS)
-        .frame(minWidth: 440, minHeight: 440)
+        .navigationTitle(isCarousel ? "Post Carousel" : "Post to Instagram")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(store.isPublishingToInstagram)
         #endif
-        .sheet(isPresented: $isShowingSettings) {
-            InstagramSettingsSheet(store: store)
+        .toolbar {
+            if store.isInstagramReady {
+                ToolbarItem(placement: .primaryAction) {
+                    NavigationLink {
+                        InstagramSettingsView(store: store)
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .disabled(store.isPublishingToInstagram)
+                    .accessibilityLabel("Instagram Connection Settings")
+                }
+            }
         }
     }
 
@@ -82,8 +69,8 @@ struct InstagramComposeSheet: View {
                     .frame(maxWidth: 320)
             }
 
-            Button {
-                isShowingSettings = true
+            NavigationLink {
+                InstagramSettingsView(store: store)
             } label: {
                 Text("Set Up Publishing…")
                     .font(.subheadline.weight(.semibold))
@@ -136,7 +123,7 @@ struct InstagramComposeSheet: View {
 
             Section {
                 TextEditor(text: $caption)
-                    .frame(minHeight: 110)
+                    .frame(minHeight: 120)
                     .disabled(store.isPublishingToInstagram)
                     .accessibilityLabel("Instagram Caption")
             } header: {
@@ -201,10 +188,9 @@ struct InstagramComposeSheet: View {
     }
 }
 
-/// Keychain-backed setup sheet for connecting 1 Instagram account + 1 free Backblaze B2 staging bucket.
-struct InstagramSettingsSheet: View {
+/// Keychain-backed navigation screen for connecting 1 Instagram account + 1 free Backblaze B2 staging bucket.
+struct InstagramSettingsView: View {
     @Bindable var store: PhotatoStore
-    @Environment(\.dismiss) private var dismiss
 
     @State private var igTokenDraft = ""
     @State private var igAccountIDDraft = ""
@@ -220,26 +206,16 @@ struct InstagramSettingsSheet: View {
     @State private var b2IsError = false
 
     var body: some View {
-        NavigationStack {
-            Form {
-                instagramSection
-                backblazeSection
-            }
-            #if os(macOS)
-            .formStyle(.grouped)
-            #endif
-            .navigationTitle("Instagram Publishing")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
+        Form {
+            instagramSection
+            backblazeSection
         }
         #if os(macOS)
-        .frame(minWidth: 460, minHeight: 500)
+        .formStyle(.grouped)
+        #endif
+        .navigationTitle("Instagram Publishing")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
         #endif
     }
 

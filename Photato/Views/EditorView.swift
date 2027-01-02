@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 struct EditorView: View {
     @Bindable var store: PhotatoStore
+    var onClose: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -167,6 +168,18 @@ struct EditorView: View {
         #endif
         .toolbar {
             #if os(iOS)
+            if let onClose {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        onClose()
+                    } label: {
+                        Image(systemName: "chevron.backward")
+                    }
+                    .accessibilityLabel("Back to Gallery")
+                    .accessibilityIdentifier("editorBackButton")
+                }
+            }
+
             if store.isEditingPost {
                 ToolbarItem(placement: .principal) {
                     Button {
@@ -204,17 +217,11 @@ struct EditorView: View {
                 }
             }
         }
-        .sheet(isPresented: $isShowingExifSheet) {
-            ExifEditorSheet(metadata: $store.metadata)
-                .presentationDetents([.fraction(0.62), .large])
-                .presentationDragIndicator(.visible)
+        .navigationDestination(isPresented: $isShowingExifSheet) {
+            ExifEditorView(metadata: $store.metadata)
         }
-        .sheet(isPresented: $isShowingInstagramSheet) {
-            InstagramComposeSheet(store: store, includeAllPostSlides: instagramIncludesAllPostSlides)
-                #if os(iOS)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-                #endif
+        .navigationDestination(isPresented: $isShowingInstagramSheet) {
+            InstagramComposeView(store: store, includeAllPostSlides: instagramIncludesAllPostSlides)
         }
         .fileExporter(
             isPresented: $isShowingFileExporter,
@@ -877,27 +884,19 @@ private struct ExifInspectorView: View {
     }
 }
 
-private struct ExifEditorSheet: View {
+private struct ExifEditorView: View {
     @Binding var metadata: PhotoMetadata
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            Form {
-                ExifFormFields(metadata: $metadata)
-            }
-            .navigationTitle("EXIF Details")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
+        Form {
+            ExifFormFields(metadata: $metadata)
         }
         #if os(macOS)
-        .frame(minWidth: 360, minHeight: 340)
+        .formStyle(.grouped)
+        #endif
+        .navigationTitle("EXIF Details")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
         #endif
     }
 }

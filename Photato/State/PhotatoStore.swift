@@ -149,8 +149,54 @@ final class PhotatoStore {
     private(set) var isPublishingToInstagram = false
     private(set) var publishStage: InstagramPublishStage?
 
+    private(set) var publishedPosts: [PublishedInstagramPost] = []
+    private(set) var postedPhotoIDs: Set<UUID> = []
+    private(set) var postedPostIDs: Set<UUID> = []
+    private(set) var isRefreshingInsights = false
+    var insightsError: String?
+
     var isInstagramReady: Bool {
         instagramAccount != nil && b2Account != nil
+    }
+
+    func isPosted(photoID: UUID) -> Bool {
+        if postedPhotoIDs.contains(photoID) { return true }
+        return items.first(where: { $0.id == photoID })?.isPostedToInstagram == true
+    }
+
+    func isPosted(postID: UUID) -> Bool {
+        if postedPostIDs.contains(postID) { return true }
+        return posts.first(where: { $0.id == postID })?.isPostedToInstagram == true
+    }
+
+    func setPosted(_ posted: Bool, for item: FramedPhoto) {
+        guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
+        items[idx].isPostedToInstagram = posted ? true : nil
+        let snapshot = items[idx]
+        if !posted {
+            postedPhotoIDs.remove(item.id)
+        }
+        rebuildGalleryEntries()
+
+        let storeRef = galleryStore
+        enqueueDiskWrite {
+            _ = try? storeRef.update(item: snapshot, thumbnailData: nil)
+        }
+    }
+
+    func setPosted(_ posted: Bool, for post: PhotoPost) {
+        guard let idx = posts.firstIndex(where: { $0.id == post.id }) else { return }
+        posts[idx].isPostedToInstagram = posted ? true : nil
+        if !posted {
+            postedPostIDs.remove(post.id)
+        }
+        rebuildGalleryEntries()
+
+        let storeRef = galleryStore
+        let postID = post.id
+        enqueueDiskWrite {
+            _ = try? storeRef.setPostPosted(id: postID, isPosted: posted)
+        }
     }
 
     var activeItemID: UUID?
@@ -271,7 +317,9 @@ final class PhotatoStore {
 
     func reloadGallery() {
         let catalog = (try? galleryStore.loadCatalog()) ?? GalleryCatalog()
+        let published = (try? galleryStore.loadPublishedPosts()) ?? []
         applyCatalog(catalog)
+        applyPublishedPosts(published)
     }
 
     private func applyCatalog(_ catalog: GalleryCatalog) {
@@ -283,6 +331,12 @@ final class PhotatoStore {
             activePostName = refreshed.name
             activePostPhotoIDs = refreshed.photoIDs
         }
+    }
+
+    private func applyPublishedPosts(_ records: [PublishedInstagramPost]) {
+        publishedPosts = records.sorted { $0.publishedAt > $1.publishedAt }
+        postedPhotoIDs = Set(publishedPosts.flatMap(\.sourcePhotoIDs))
+        postedPostIDs = Set(publishedPosts.compactMap(\.sourcePostID))
     }
 
     // MARK: - iCloud Drive Folder Sync
@@ -300,15 +354,17 @@ final class PhotatoStore {
             let localStore = GalleryStore(rootURL: GalleryStore.defaultRootURL())
             let cloudStore = GalleryStore(rootURL: activeURL)
 
-            let (mergedCount, catalog) = try await Task.detached(priority: .userInitiated) {
+            let (mergedCount, catalog, published) = try await Task.detached(priority: .userInitiated) {
                 let merged = try cloudStore.mergeFrom(source: localStore)
                 let loaded = try cloudStore.loadCatalog()
-                return (merged, loaded)
+                let loadedPublished = (try? cloudStore.loadPublishedPosts()) ?? []
+                return (merged, loaded, loadedPublished)
             }.value
 
             galleryStore = cloudStore
             syncFolderName = syncManager.folderName
             applyCatalog(catalog)
+            applyPublishedPosts(published)
             lastSyncedAt = Date()
             startWatchingSyncFolder()
 
@@ -335,10 +391,13 @@ final class PhotatoStore {
         let localStore = GalleryStore(rootURL: GalleryStore.defaultRootURL())
         galleryStore = localStore
 
-        let catalog = await Task.detached(priority: .userInitiated) {
-            (try? localStore.loadCatalog()) ?? GalleryCatalog()
+        let (catalog, published) = await Task.detached(priority: .userInitiated) {
+            let loaded = (try? localStore.loadCatalog()) ?? GalleryCatalog()
+            let loadedPublished = (try? localStore.loadPublishedPosts()) ?? []
+            return (loaded, loadedPublished)
         }.value
         applyCatalog(catalog)
+        applyPublishedPosts(published)
         showStatus("Switched back to local gallery")
     }
 
@@ -349,12 +408,17 @@ final class PhotatoStore {
         defer { isSyncing = false }
 
         let storeRef = galleryStore
-        let catalog = await Task.detached(priority: .utility) {
-            (try? storeRef.loadCatalog()) ?? GalleryCatalog()
+        let (catalog, published) = await Task.detached(priority: .utility) {
+            let loaded = (try? storeRef.loadCatalog()) ?? GalleryCatalog()
+            let loadedPublished = (try? storeRef.loadPublishedPosts()) ?? []
+            return (loaded, loadedPublished)
         }.value
 
         if catalog.items != items || catalog.posts != posts {
             applyCatalog(catalog)
+        }
+        if published != publishedPosts {
+            applyPublishedPosts(published)
         }
         if isSyncEnabled {
             lastSyncedAt = Date()
@@ -1009,12 +1073,20 @@ final class PhotatoStore {
         }
 
         let jpegs: [Data]
+        let sourcePostID: UUID?
+        let sourcePhotoIDs: [UUID]
         if includeAllPostSlides && isEditingPost && activePostItems.count > 1 {
             jpegs = await renderActivePostJPEGs()
+            sourcePostID = activePostID
+            sourcePhotoIDs = activePostPhotoIDs
         } else if let single = await prepareExportJPEG() {
             jpegs = [single]
+            sourcePostID = nil
+            sourcePhotoIDs = activeItemID.map { [$0] } ?? []
         } else {
             jpegs = []
+            sourcePostID = nil
+            sourcePhotoIDs = []
         }
 
         guard !jpegs.isEmpty else {
@@ -1033,6 +1105,48 @@ final class PhotatoStore {
                     self?.publishStage = stage
                 }
             }
+
+            // Record published post for Insights tracking + Posted badge (best-effort permalink lookup)
+            let remoteDetails = try? await publisher.fetchMediaDetails(mediaID: mediaID, credentials: ig)
+            let record = PublishedInstagramPost(
+                id: mediaID,
+                username: ig.username,
+                caption: caption.trimmingCharacters(in: .whitespacesAndNewlines),
+                mediaType: jpegs.count > 1 ? "CAROUSEL_ALBUM" : "IMAGE",
+                permalink: remoteDetails?.permalink,
+                remoteImageURL: remoteDetails?.mediaURL,
+                publishedAt: remoteDetails?.timestamp ?? Date(),
+                publishedFromPhotato: true,
+                sourcePostID: sourcePostID,
+                sourcePhotoIDs: sourcePhotoIDs,
+                insights: nil
+            )
+            var updatedList = publishedPosts.filter { $0.id != record.id }
+            updatedList.insert(record, at: 0)
+            applyPublishedPosts(updatedList)
+
+            if let sourcePostID, let postIdx = posts.firstIndex(where: { $0.id == sourcePostID }) {
+                posts[postIdx].isPostedToInstagram = true
+                rebuildGalleryEntries()
+            } else if let firstPhotoID = sourcePhotoIDs.first,
+                      let itemIdx = items.firstIndex(where: { $0.id == firstPhotoID }) {
+                items[itemIdx].isPostedToInstagram = true
+                rebuildGalleryEntries()
+            }
+
+            let storeRef = galleryStore
+            let updatedItemSnapshot = sourcePostID == nil
+                ? sourcePhotoIDs.first.flatMap { id in items.first(where: { $0.id == id }) }
+                : nil
+            enqueueDiskWrite {
+                try? storeRef.savePublishedPost(record)
+                if let sourcePostID {
+                    _ = try? storeRef.setPostPosted(id: sourcePostID, isPosted: true)
+                } else if let updatedItemSnapshot {
+                    _ = try? storeRef.update(item: updatedItemSnapshot, thumbnailData: nil)
+                }
+            }
+
             let message = jpegs.count > 1
                 ? "Posted \(jpegs.count)-photo carousel to @\(ig.username)"
                 : "Posted to @\(ig.username)"
@@ -1040,6 +1154,148 @@ final class PhotatoStore {
             return .success(mediaID)
         } catch {
             return .failure(error)
+        }
+    }
+
+    /// Pulls live insights (and optionally imports recent posts from `@username`) from Instagram Graph API.
+    func refreshInsights(importFromInstagram: Bool = false) async {
+        guard !isRefreshingInsights else { return }
+        guard instagramAccount != nil else {
+            insightsError = "Connect your Instagram account to view insights."
+            return
+        }
+
+        isRefreshingInsights = true
+        insightsError = nil
+        defer { isRefreshingInsights = false }
+
+        try? await refreshInstagramTokenIfNeeded(force: false)
+        guard let ig = instagramAccount else { return }
+
+        let publisher = InstagramPublisher()
+        var mergedByID = Dictionary(uniqueKeysWithValues: publishedPosts.map { ($0.id, $0) })
+        var fallbackCounts: [String: (likes: Int?, comments: Int?)] = [:]
+
+        if importFromInstagram {
+            do {
+                let remoteList = try await publisher.fetchRecentMedia(limit: 25, credentials: ig)
+                for remote in remoteList {
+                    fallbackCounts[remote.id] = (remote.likeCount, remote.commentsCount)
+                    if var existing = mergedByID[remote.id] {
+                        existing.permalink = remote.permalink ?? existing.permalink
+                        existing.remoteImageURL = remote.mediaURL ?? existing.remoteImageURL
+                        if !remote.caption.isEmpty {
+                            existing.caption = remote.caption
+                        }
+                        mergedByID[remote.id] = existing
+                    } else {
+                        mergedByID[remote.id] = PublishedInstagramPost(
+                            id: remote.id,
+                            username: ig.username,
+                            caption: remote.caption,
+                            mediaType: remote.mediaType,
+                            permalink: remote.permalink,
+                            remoteImageURL: remote.mediaURL,
+                            publishedAt: remote.timestamp,
+                            publishedFromPhotato: false,
+                            sourcePostID: nil,
+                            sourcePhotoIDs: [],
+                            insights: nil
+                        )
+                    }
+                }
+            } catch {
+                insightsError = error.localizedDescription
+                return
+            }
+        }
+
+        let targets = Array(mergedByID.values).sorted { $0.publishedAt > $1.publishedAt }
+        guard !targets.isEmpty else {
+            applyPublishedPosts([])
+            return
+        }
+
+        var updatedRecords: [PublishedInstagramPost] = []
+        var firstError: String?
+
+        // Fetch insights in bounded batches of 4 to stay polite to Meta's rate limits
+        for batchStart in stride(from: 0, to: targets.count, by: 4) {
+            let batch = targets[batchStart..<min(batchStart + 4, targets.count)]
+            let batchResults: [(PublishedInstagramPost, String?)] = await withTaskGroup(of: (PublishedInstagramPost, String?).self) { group in
+                for post in batch {
+                    let counts = fallbackCounts[post.id]
+                    group.addTask {
+                        var copy = post
+                        var likesFallback = counts?.likes ?? copy.insights?.likes
+                        var commentsFallback = counts?.comments ?? copy.insights?.comments
+
+                        if copy.permalink == nil || (counts == nil && likesFallback == nil) {
+                            if let details = try? await publisher.fetchMediaDetails(mediaID: copy.id, credentials: ig) {
+                                copy.permalink = details.permalink ?? copy.permalink
+                                copy.remoteImageURL = details.mediaURL ?? copy.remoteImageURL
+                                likesFallback = details.likeCount ?? likesFallback
+                                commentsFallback = details.commentsCount ?? commentsFallback
+                            }
+                        }
+
+                        do {
+                            let fresh = try await publisher.fetchMediaInsights(
+                                mediaID: copy.id,
+                                fallbackLikes: likesFallback,
+                                fallbackComments: commentsFallback,
+                                credentials: ig
+                            )
+                            copy.insights = fresh
+                            return (copy, nil)
+                        } catch {
+                            return (copy, error.localizedDescription)
+                        }
+                    }
+                }
+                var collected: [(PublishedInstagramPost, String?)] = []
+                for await pair in group {
+                    collected.append(pair)
+                }
+                return collected
+            }
+
+            for (post, err) in batchResults {
+                updatedRecords.append(post)
+                if firstError == nil, let err {
+                    firstError = err
+                }
+            }
+        }
+
+        applyPublishedPosts(updatedRecords)
+        if updatedRecords.allSatisfy({ $0.insights == nil }), let firstError {
+            insightsError = firstError
+        }
+
+        let storeRef = galleryStore
+        let toPersist = updatedRecords
+        enqueueDiskWrite {
+            for post in toPersist {
+                try? storeRef.savePublishedPost(post)
+            }
+        }
+    }
+
+    func fetchComments(for mediaID: String) async throws -> [InstagramComment] {
+        guard let ig = instagramAccount else {
+            throw InstagramPublishError.invalidCredentials("Connect your Instagram account to view comments.")
+        }
+        let publisher = InstagramPublisher()
+        return try await publisher.fetchMediaComments(mediaID: mediaID, credentials: ig)
+    }
+
+    func removeTrackedPost(id: String) {
+        let remaining = publishedPosts.filter { $0.id != id }
+        applyPublishedPosts(remaining)
+        let storeRef = galleryStore
+        enqueueDiskWrite {
+            try? storeRef.deletePublishedPost(id: id)
         }
     }
 

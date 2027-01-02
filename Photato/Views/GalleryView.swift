@@ -172,6 +172,7 @@ struct GalleryView: View {
                     .font(.title2.weight(.bold))
                     .foregroundStyle(.primary)
                     .fixedSize()
+                    .padding(.horizontal, 6)
                     .accessibilityAddTraits(.isHeader)
             }
             .sharedBackgroundVisibility(.hidden)
@@ -184,6 +185,9 @@ struct GalleryView: View {
                     } label: {
                         Image(systemName: store.isSyncEnabled ? "checkmark.icloud" : "icloud")
                             .contentTransition(.symbolEffect(.replace))
+                            #if os(iOS)
+                            .padding(.horizontal, 4)
+                            #endif
                     }
                     .accessibilityLabel(store.isSyncEnabled ? "iCloud Drive Sync Connected" : "Set Up iCloud Drive Sync")
                     .accessibilityIdentifier("syncFolderButton")
@@ -309,12 +313,8 @@ struct GalleryView: View {
                 Task { await store.syncNow() }
             }
         }
-        .sheet(isPresented: $isShowingSyncSheet) {
-            SyncFolderSheet(store: store)
-                #if os(iOS)
-                .presentationDetents([.medium])
-                .presentationDragIndicator(.visible)
-                #endif
+        .navigationDestination(isPresented: $isShowingSyncSheet) {
+            SyncAndPublishingView(store: store)
         }
         .confirmationDialog(
             pendingDelete?.title ?? "Delete?",
@@ -496,6 +496,7 @@ struct GalleryView: View {
     @ViewBuilder
     private func postTile(post: PhotoPost, photos: [FramedPhoto]) -> some View {
         let selectionOrder = selectedEntryIDs.firstIndex(of: post.id).map { $0 + 1 }
+        let isPosted = store.isPosted(postID: post.id)
 
         let card = Button {
             if isSelecting {
@@ -509,6 +510,7 @@ struct GalleryView: View {
                     post: post,
                     photos: photos,
                     galleryStore: store.galleryStore,
+                    isPosted: isPosted,
                     reduceMotion: reduceMotion
                 )
 
@@ -544,6 +546,17 @@ struct GalleryView: View {
                 Label("Ungroup Photos", systemImage: "rectangle.grid.2x2")
             }
 
+            Button {
+                withAnimation(PhotatoMotion.spring(reduceMotion: reduceMotion)) {
+                    store.setPosted(!isPosted, for: post)
+                }
+            } label: {
+                Label(
+                    isPosted ? "Unmark as Posted" : "Mark as Posted",
+                    systemImage: isPosted ? "checkmark.circle.badge.xmark" : "checkmark.circle"
+                )
+            }
+
             Divider()
 
             Button(role: .destructive) {
@@ -565,6 +578,7 @@ struct GalleryView: View {
     @ViewBuilder
     private func singlePrintTile(_ item: FramedPhoto) -> some View {
         let selectionOrder = selectedEntryIDs.firstIndex(of: item.id).map { $0 + 1 }
+        let isPosted = store.isPosted(photoID: item.id)
 
         let button = Button {
             if isSelecting {
@@ -576,7 +590,8 @@ struct GalleryView: View {
             ZStack(alignment: .topLeading) {
                 GalleryPrintCard(
                     url: store.galleryStore.thumbnailURL(for: item),
-                    cacheKey: "\(item.id.uuidString)-\(item.updatedAt.timeIntervalSince1970)"
+                    cacheKey: "\(item.id.uuidString)-\(item.updatedAt.timeIntervalSince1970)",
+                    isPosted: isPosted
                 )
 
                 if isSelecting {
@@ -603,6 +618,17 @@ struct GalleryView: View {
                 isShowingNewPostAlert = true
             } label: {
                 Label("Create Post…", systemImage: "square.stack")
+            }
+
+            Button {
+                withAnimation(PhotatoMotion.spring(reduceMotion: reduceMotion)) {
+                    store.setPosted(!isPosted, for: item)
+                }
+            } label: {
+                Label(
+                    isPosted ? "Unmark as Posted" : "Mark as Posted",
+                    systemImage: isPosted ? "checkmark.circle.badge.xmark" : "checkmark.circle"
+                )
             }
 
             Button(role: .destructive) {
@@ -808,6 +834,7 @@ private struct GalleryPostStackCard: View {
     let post: PhotoPost
     let photos: [FramedPhoto]
     let galleryStore: GalleryStore
+    let isPosted: Bool
     let reduceMotion: Bool
 
     @State private var isHovering = false
@@ -852,7 +879,8 @@ private struct GalleryPostStackCard: View {
                 if let cover = photos.first {
                     GalleryPrintCard(
                         url: galleryStore.thumbnailURL(for: cover),
-                        cacheKey: "\(cover.id.uuidString)-\(cover.updatedAt.timeIntervalSince1970)"
+                        cacheKey: "\(cover.id.uuidString)-\(cover.updatedAt.timeIntervalSince1970)",
+                        isPosted: isPosted
                     )
                     .overlay(alignment: .topTrailing) {
                         HStack(spacing: 4) {
@@ -923,13 +951,15 @@ private struct DecorativeMiniMat: View {
 private struct GalleryPrintCard: View {
     let url: URL
     let cacheKey: String
+    let isPosted: Bool
 
     @State private var aura: PhotoAuraPalette
     @Environment(\.colorScheme) private var colorScheme
 
-    init(url: URL, cacheKey: String) {
+    init(url: URL, cacheKey: String, isPosted: Bool = false) {
         self.url = url
         self.cacheKey = cacheKey
+        self.isPosted = isPosted
         _aura = State(initialValue: ThumbnailCache.shared.aura(forKey: cacheKey) ?? .neutralWarm)
     }
 
@@ -959,6 +989,27 @@ private struct GalleryPrintCard: View {
                         .fill(Color.white)
                         .shadow(color: .black.opacity(0.14), radius: 9, y: 4)
                 }
+                .overlay(alignment: .bottomTrailing) {
+                    if isPosted {
+                        HStack(spacing: 3) {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 9, weight: .bold))
+                            Text("Posted")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3.5)
+                        .background(.black.opacity(0.66), in: Capsule())
+                        .overlay {
+                            Capsule()
+                                .strokeBorder(.white.opacity(0.18), lineWidth: 0.75)
+                        }
+                        .padding(.trailing, 8)
+                        .padding(.bottom, 22)
+                        .accessibilityLabel("Posted to Instagram")
+                    }
+                }
         }
         .task(id: cacheKey) {
             if let cached = ThumbnailCache.shared.aura(forKey: cacheKey) {
@@ -984,122 +1035,108 @@ private struct TactilePrintButtonStyle: ButtonStyle {
     }
 }
 
-/// Clean native sheet to connect, sync, or disconnect an iCloud Drive folder across iPhone, iPad, and Mac.
-private struct SyncFolderSheet: View {
+/// Clean native pushed view to connect, sync, or disconnect iCloud Drive and manage Instagram publishing.
+private struct SyncAndPublishingView: View {
     @Bindable var store: PhotatoStore
     @Environment(\.dismiss) private var dismiss
     @State private var isShowingFolderPicker = false
-    @State private var isShowingInstagramSettings = false
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    HStack(spacing: 12) {
-                        Image(systemName: store.isSyncEnabled ? "checkmark.icloud.fill" : "icloud")
-                            .contentTransition(.symbolEffect(.replace))
-                            .font(.title2)
-                            .foregroundStyle(store.isSyncEnabled ? Color.accentColor : .secondary)
+        Form {
+            Section {
+                HStack(spacing: 12) {
+                    Image(systemName: store.isSyncEnabled ? "checkmark.icloud.fill" : "icloud")
+                        .contentTransition(.symbolEffect(.replace))
+                        .font(.title2)
+                        .foregroundStyle(store.isSyncEnabled ? Color.accentColor : .secondary)
 
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(store.isSyncEnabled ? (store.syncFolderName ?? "iCloud Drive") : "Local Only")
-                                .font(.headline)
-                            Text(statusSubtitle)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Spacer()
-
-                        if store.isSyncing {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(store.isSyncEnabled ? (store.syncFolderName ?? "iCloud Drive") : "Local Only")
+                            .font(.headline)
+                        Text(statusSubtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    .padding(.vertical, 4)
-                } footer: {
-                    Text("Pick the same folder inside iCloud Drive (for example, iCloud Drive / Photato) on your iPhone, iPad, and Mac. Existing local photos copy in automatically.")
-                }
 
-                Section {
-                    Button {
-                        isShowingFolderPicker = true
-                    } label: {
-                        Label(
-                            store.isSyncEnabled ? "Change Sync Folder…" : "Choose iCloud Drive Folder…",
-                            systemImage: "folder"
-                        )
-                    }
-                    .disabled(store.isSyncing)
-                    .accessibilityIdentifier("chooseSyncFolderButton")
+                    Spacer()
 
-                    if store.isSyncEnabled {
-                        Button {
-                            Task { await store.syncNow() }
-                        } label: {
-                            Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                        .disabled(store.isSyncing)
-                        .accessibilityIdentifier("syncNowButton")
+                    if store.isSyncing {
+                        ProgressView()
+                            .controlSize(.small)
                     }
                 }
+                .padding(.vertical, 4)
+            } footer: {
+                Text("Pick the same folder inside iCloud Drive (for example, iCloud Drive / Photato) on your iPhone, iPad, and Mac. Existing local photos copy in automatically.")
+            }
+
+            Section {
+                Button {
+                    isShowingFolderPicker = true
+                } label: {
+                    Label(
+                        store.isSyncEnabled ? "Change Sync Folder…" : "Choose iCloud Drive Folder…",
+                        systemImage: "folder"
+                    )
+                }
+                .disabled(store.isSyncing)
+                .accessibilityIdentifier("chooseSyncFolderButton")
 
                 if store.isSyncEnabled {
-                    Section {
-                        Button(role: .destructive) {
-                            Task {
-                                await store.disconnectSyncFolder()
-                                dismiss()
-                            }
-                        } label: {
-                            Label("Disconnect Sync Folder", systemImage: "icloud.slash")
-                        }
-                        .disabled(store.isSyncing)
-                        .accessibilityIdentifier("disconnectSyncButton")
-                    } footer: {
-                        Text("Disconnecting switches back to local storage on this device without deleting anything from iCloud Drive.")
-                    }
-                }
-
-                Section("Instagram Direct Publishing") {
                     Button {
-                        isShowingInstagramSettings = true
+                        Task { await store.syncNow() }
                     } label: {
-                        HStack {
-                            Label(
-                                store.isInstagramReady
-                                    ? "@\(store.instagramAccount?.username ?? "instagram")"
-                                    : "Connect Instagram & Backblaze B2…",
-                                systemImage: store.isInstagramReady ? "checkmark.circle.fill" : "paperplane"
-                            )
-                            Spacer()
-                            Text(store.isInstagramReady ? "Ready" : "Set Up")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                        Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
                     }
-                    .accessibilityIdentifier("openInstagramSettingsFromSyncSheet")
+                    .disabled(store.isSyncing)
+                    .accessibilityIdentifier("syncNowButton")
                 }
             }
-            #if os(macOS)
-            .formStyle(.grouped)
-            #endif
-            .navigationTitle("Sync & Publishing")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+
+            if store.isSyncEnabled {
+                Section {
+                    Button(role: .destructive) {
+                        Task {
+                            await store.disconnectSyncFolder()
+                            dismiss()
+                        }
+                    } label: {
+                        Label("Disconnect Sync Folder", systemImage: "icloud.slash")
+                    }
+                    .disabled(store.isSyncing)
+                    .accessibilityIdentifier("disconnectSyncButton")
+                } footer: {
+                    Text("Disconnecting switches back to local storage on this device without deleting anything from iCloud Drive.")
                 }
+            }
+
+            Section("Instagram Direct Publishing") {
+                NavigationLink {
+                    InstagramSettingsView(store: store)
+                } label: {
+                    HStack {
+                        Label(
+                            store.isInstagramReady
+                                ? "@\(store.instagramAccount?.username ?? "instagram")"
+                                : "Connect Instagram & Backblaze B2…",
+                            systemImage: store.isInstagramReady ? "checkmark.circle.fill" : "paperplane"
+                        )
+                        Spacer()
+                        Text(store.isInstagramReady ? "Ready" : "Set Up")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityIdentifier("openInstagramSettingsFromSyncSheet")
             }
         }
         #if os(macOS)
-        .frame(minWidth: 420, minHeight: 380)
+        .formStyle(.grouped)
         #endif
-        .sheet(isPresented: $isShowingInstagramSettings) {
-            InstagramSettingsSheet(store: store)
-        }
+        .navigationTitle("Sync & Publishing")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
         .fileImporter(
             isPresented: $isShowingFolderPicker,
             allowedContentTypes: [.folder],

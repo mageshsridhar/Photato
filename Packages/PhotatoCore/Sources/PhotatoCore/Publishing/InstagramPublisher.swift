@@ -125,10 +125,10 @@ public struct InstagramPublisher: Sendable {
             )
         }
 
-        // 3. Fallback: direct /me on graph.facebook.com (for Instagram-scoped EAA tokens)
+        // 3. Fallback: verify token validity via Facebook /me (note: Facebook User node does not support `username`)
         var meComponents = URLComponents(string: "\(base)/me")!
         meComponents.queryItems = [
-            URLQueryItem(name: "fields", value: "id,username,name"),
+            URLQueryItem(name: "fields", value: "id,name"),
             URLQueryItem(name: "access_token", value: token)
         ]
         var meReq = URLRequest(url: meComponents.url!)
@@ -139,13 +139,8 @@ public struct InstagramPublisher: Sendable {
             throw InstagramPublishError.instagramAPIError(parseGraphError(from: meData, status: meResp.statusCode))
         }
 
-        let decoded = try JSONDecoder().decode(IGProfileResponse.self, from: meData)
-        if let username = decoded.username, let id = decoded.id, !id.isEmpty {
-            return InstagramProfile(userID: id, username: username, apiBackend: .facebookGraph)
-        }
-
         throw InstagramPublishError.invalidCredentials(
-            "Token verified, but no Instagram account ID was auto-detected. Paste the numeric Instagram Account ID shown under your username in Meta Dashboard."
+            "Token is valid! Now paste your numeric Instagram Account ID (shown right under your username in Meta Dashboard) into Account ID above."
         )
     }
 

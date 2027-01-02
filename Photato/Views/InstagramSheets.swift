@@ -274,18 +274,26 @@ struct InstagramSettingsSheet: View {
                 }
                 .disabled(isVerifyingIG)
             } else {
-                SecureField("Access Token (IGA… or EAA…)", text: $igTokenDraft)
-                    .textContentType(.password)
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                    .autocorrectionDisabled()
+                LabeledContent("Access Token") {
+                    SecureField("Access Token", text: $igTokenDraft, prompt: Text("EAA… or IGA…"))
+                        .labelsHidden()
+                        .multilineTextAlignment(.trailing)
+                        .textContentType(.password)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                }
 
-                TextField("Instagram Account ID (optional, shown under handle)", text: $igAccountIDDraft)
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                    .autocorrectionDisabled()
+                LabeledContent("Account ID") {
+                    TextField("Account ID", text: $igAccountIDDraft, prompt: Text("e.g. 17841461554739005"))
+                        .labelsHidden()
+                        .multilineTextAlignment(.trailing)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                }
 
                 Button {
                     verifyAndSaveIG()
@@ -345,24 +353,36 @@ struct InstagramSettingsSheet: View {
                 }
                 .disabled(isVerifyingB2)
             } else {
-                TextField("Application Key ID", text: $b2KeyIDDraft)
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                    .autocorrectionDisabled()
+                LabeledContent("Key ID") {
+                    TextField("Key ID", text: $b2KeyIDDraft, prompt: Text("005…"))
+                        .labelsHidden()
+                        .multilineTextAlignment(.trailing)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                }
 
-                SecureField("Application Key", text: $b2AppKeyDraft)
-                    .textContentType(.password)
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                    .autocorrectionDisabled()
+                LabeledContent("Application Key") {
+                    SecureField("Application Key", text: $b2AppKeyDraft, prompt: Text("K005…"))
+                        .labelsHidden()
+                        .multilineTextAlignment(.trailing)
+                        .textContentType(.password)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                }
 
-                TextField("Bucket Name (optional for single-bucket key)", text: $b2BucketNameDraft)
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                    .autocorrectionDisabled()
+                LabeledContent("Bucket Name") {
+                    TextField("Bucket Name", text: $b2BucketNameDraft, prompt: Text("Optional for single-bucket key"))
+                        .labelsHidden()
+                        .multilineTextAlignment(.trailing)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                }
 
                 Button {
                     verifyAndSaveB2()

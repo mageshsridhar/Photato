@@ -184,6 +184,7 @@ struct InsightsView: View {
         .sheet(item: $selectedPost) { post in
             let current = store.publishedPosts.first(where: { $0.id == post.id }) ?? post
             PublishedPostDetailSheet(
+                store: store,
                 post: current,
                 localPhoto: matchingLocalPhoto(for: current),
                 galleryStore: store.galleryStore,
@@ -387,6 +388,17 @@ private struct PublishedPostInsightCard: View {
     let galleryStore: GalleryStore
 
     @Environment(\.colorScheme) private var colorScheme
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
+
+    private var usesCompactMetricsGrid: Bool {
+        #if os(iOS)
+        horizontalSizeClass == .compact
+        #else
+        false
+        #endif
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -437,13 +449,29 @@ private struct PublishedPostInsightCard: View {
                 Divider()
                     .opacity(0.5)
 
-                HStack(spacing: 0) {
-                    CompactMetricCell(label: "Views", value: insights.views)
-                    CompactMetricCell(label: "Reach", value: insights.reach)
-                    CompactMetricCell(label: "Likes", value: insights.likes)
-                    CompactMetricCell(label: "Comments", value: insights.comments)
-                    CompactMetricCell(label: "Saves", value: insights.saved)
-                    CompactMetricCell(label: "Shares", value: insights.shares)
+                if usesCompactMetricsGrid {
+                    let metricColumns = [
+                        GridItem(.flexible(), spacing: 8),
+                        GridItem(.flexible(), spacing: 8),
+                        GridItem(.flexible(), spacing: 8)
+                    ]
+                    LazyVGrid(columns: metricColumns, spacing: 10) {
+                        CompactMetricCell(label: "Views", value: insights.views)
+                        CompactMetricCell(label: "Reach", value: insights.reach)
+                        CompactMetricCell(label: "Likes", value: insights.likes)
+                        CompactMetricCell(label: "Comments", value: insights.comments)
+                        CompactMetricCell(label: "Saves", value: insights.saved)
+                        CompactMetricCell(label: "Shares", value: insights.shares)
+                    }
+                } else {
+                    HStack(spacing: 0) {
+                        CompactMetricCell(label: "Views", value: insights.views)
+                        CompactMetricCell(label: "Reach", value: insights.reach)
+                        CompactMetricCell(label: "Likes", value: insights.likes)
+                        CompactMetricCell(label: "Comments", value: insights.comments)
+                        CompactMetricCell(label: "Saves", value: insights.saved)
+                        CompactMetricCell(label: "Shares", value: insights.shares)
+                    }
                 }
             } else {
                 Text("Pull to refresh to fetch Instagram insights.")
@@ -497,15 +525,19 @@ private struct CompactMetricCell: View {
             Text(value.formatted(.number.notation(.compactName)))
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .foregroundStyle(.primary)
+                .lineLimit(1)
             Text(label)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
         }
         .frame(maxWidth: .infinity)
     }
 }
 
 private struct PublishedPostDetailSheet: View {
+    @Bindable var store: PhotatoStore
     let post: PublishedInstagramPost
     let localPhoto: FramedPhoto?
     let galleryStore: GalleryStore
@@ -513,6 +545,9 @@ private struct PublishedPostDetailSheet: View {
     let onRefresh: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @State private var comments: [InstagramComment] = []
+    @State private var isLoadingComments = false
+    @State private var commentsError: String?
 
     var body: some View {
         NavigationStack {
@@ -574,6 +609,40 @@ private struct PublishedPostDetailSheet: View {
                 }
 
                 Section {
+                    if isLoadingComments {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Loading comments…")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if let commentsError {
+                        Text(commentsError)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else if comments.isEmpty {
+                        Text("No comments yet.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(comments) { comment in
+                            CommentRowView(comment: comment, isReply: false)
+                            ForEach(comment.replies) { reply in
+                                CommentRowView(comment: reply, isReply: true)
+                            }
+                        }
+                    }
+                } header: {
+                    HStack {
+                        Text("Comments")
+                        if !comments.isEmpty {
+                            Text("(\(comments.count))")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                Section {
                     if let permalink = post.permalink, let url = URL(string: permalink) {
                         Link(destination: url) {
                             Label("Open on Instagram", systemImage: "arrow.up.right.square")
@@ -582,16 +651,17 @@ private struct PublishedPostDetailSheet: View {
 
                     Button {
                         onRefresh()
+                        Task { await loadComments() }
                     } label: {
                         HStack {
-                            Label("Refresh Insights", systemImage: "arrow.clockwise")
-                            if isRefreshing {
+                            Label("Refresh Insights & Comments", systemImage: "arrow.clockwise")
+                            if isRefreshing || isLoadingComments {
                                 Spacer()
                                 ProgressView().controlSize(.small)
                             }
                         }
                     }
-                    .disabled(isRefreshing)
+                    .disabled(isRefreshing || isLoadingComments)
                 }
             }
             #if os(macOS)
@@ -606,9 +676,52 @@ private struct PublishedPostDetailSheet: View {
                     Button("Done") { dismiss() }
                 }
             }
+            .task(id: post.id) {
+                await loadComments()
+            }
         }
         #if os(macOS)
-        .frame(minWidth: 420, minHeight: 460)
+        .frame(minWidth: 440, minHeight: 520)
         #endif
+    }
+
+    private func loadComments() async {
+        guard store.instagramAccount != nil else { return }
+        isLoadingComments = true
+        commentsError = nil
+        defer { isLoadingComments = false }
+        do {
+            comments = try await store.fetchComments(for: post.id)
+        } catch {
+            commentsError = error.localizedDescription
+        }
+    }
+}
+
+private struct CommentRowView: View {
+    let comment: InstagramComment
+    let isReply: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text("@\(comment.username)")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                if comment.likeCount > 0 {
+                    Label("\(comment.likeCount)", systemImage: "heart")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Text(comment.timestamp.formatted(date: .abbreviated, time: .shortened))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            Text(comment.text)
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+        }
+        .padding(.leading, isReply ? 20 : 0)
+        .padding(.vertical, 2)
     }
 }

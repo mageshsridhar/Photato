@@ -1233,6 +1233,14 @@ final class PhotatoStore {
         }
     }
 
+    func fetchComments(for mediaID: String) async throws -> [InstagramComment] {
+        guard let ig = instagramAccount else {
+            throw InstagramPublishError.invalidCredentials("Connect your Instagram account to view comments.")
+        }
+        let publisher = InstagramPublisher()
+        return try await publisher.fetchMediaComments(mediaID: mediaID, credentials: ig)
+    }
+
     func removeTrackedPost(id: String) {
         let remaining = publishedPosts.filter { $0.id != id }
         applyPublishedPosts(remaining)

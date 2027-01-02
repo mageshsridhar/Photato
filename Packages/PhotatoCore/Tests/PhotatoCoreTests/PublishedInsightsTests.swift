@@ -187,4 +187,46 @@ struct PublishedInsightsTests {
         #expect(insights.comments == 4)
         #expect(insights.saved == 12)
     }
+
+    @Test func `fetches media comments including nested replies`() async throws {
+        let transport = InsightsMockTransport { request in
+            let url = request.url!.absoluteString
+            #expect(url.contains("/180111/comments"))
+            #expect(url.contains("replies"))
+            return (200, Data("""
+            {
+              "data": [
+                {
+                  "id": "c1",
+                  "username": "alex.shoots",
+                  "text": "Love the light in this frame!",
+                  "timestamp": "2027-01-01T19:05:00+0000",
+                  "like_count": 3,
+                  "replies": {
+                    "data": [
+                      {
+                        "id": "r1",
+                        "username": "friendwithframes",
+                        "text": "Thank you!",
+                        "timestamp": "2027-01-01T19:10:00+0000",
+                        "like_count": 1
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+            """.utf8))
+        }
+
+        let publisher = InstagramPublisher(transport: transport)
+        let comments = try await publisher.fetchMediaComments(mediaID: "180111", credentials: fbCreds)
+        #expect(comments.count == 1)
+        #expect(comments.first?.username == "alex.shoots")
+        #expect(comments.first?.text == "Love the light in this frame!")
+        #expect(comments.first?.likeCount == 3)
+        #expect(comments.first?.replies.count == 1)
+        #expect(comments.first?.replies.first?.username == "friendwithframes")
+        #expect(comments.first?.replies.first?.text == "Thank you!")
+    }
 }

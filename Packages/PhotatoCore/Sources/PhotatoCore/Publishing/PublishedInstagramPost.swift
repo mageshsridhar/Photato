@@ -92,6 +92,32 @@ public struct PublishedInstagramPost: Identifiable, Codable, Equatable, Hashable
     }
 }
 
+/// A single Instagram comment (with optional nested replies).
+public struct InstagramComment: Identifiable, Codable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let username: String
+    public let text: String
+    public let timestamp: Date
+    public let likeCount: Int
+    public let replies: [InstagramComment]
+
+    public init(
+        id: String,
+        username: String,
+        text: String,
+        timestamp: Date,
+        likeCount: Int = 0,
+        replies: [InstagramComment] = []
+    ) {
+        self.id = id
+        self.username = username
+        self.text = text
+        self.timestamp = timestamp
+        self.likeCount = likeCount
+        self.replies = replies
+    }
+}
+
 /// Lightweight DTO returned when querying live media from Instagram Graph API.
 public struct InstagramRemoteMedia: Equatable, Sendable {
     public let id: String

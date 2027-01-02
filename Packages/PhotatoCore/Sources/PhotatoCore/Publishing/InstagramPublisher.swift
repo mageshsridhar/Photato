@@ -365,6 +365,31 @@ public struct InstagramPublisher: Sendable {
         )
     }
 
+    public func fetchMediaComments(
+        mediaID: String,
+        limit: Int = 50,
+        credentials: InstagramCredentials
+    ) async throws -> [InstagramComment] {
+        let apiBase = credentials.apiBackend.baseURL
+        var components = URLComponents(string: "\(apiBase)/\(mediaID)/comments")!
+        components.queryItems = [
+            URLQueryItem(name: "fields", value: "id,text,username,timestamp,like_count,replies{id,text,username,timestamp,like_count}"),
+            URLQueryItem(name: "limit", value: String(min(max(limit, 1), 50))),
+            URLQueryItem(name: "access_token", value: credentials.accessToken)
+        ]
+
+        var req = URLRequest(url: components.url!)
+        req.httpMethod = "GET"
+
+        let (data, resp) = try await transport.send(req)
+        guard (200..<300).contains(resp.statusCode) else {
+            throw InstagramPublishError.instagramAPIError(parseGraphError(from: data, status: resp.statusCode))
+        }
+
+        let decoded = try JSONDecoder().decode(IGCommentsListResponse.self, from: data)
+        return decoded.data.map { $0.toComment() }
+    }
+
     private func requestInsightsMetrics(
         mediaID: String,
         metrics: String,
@@ -561,7 +586,7 @@ private struct IGMediaItemResponse: Decodable {
         )
     }
 
-    private static func parseInstagramTimestamp(_ raw: String?) -> Date? {
+    static func parseInstagramTimestamp(_ raw: String?) -> Date? {
         guard let raw, !raw.isEmpty else { return nil }
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -588,4 +613,32 @@ private struct IGInsightsResponse: Decodable {
         let values: [MetricValue]
     }
     let data: [MetricEntry]
+}
+
+private struct IGCommentsListResponse: Decodable {
+    let data: [IGCommentItemResponse]
+}
+
+private struct IGCommentItemResponse: Decodable {
+    struct RepliesEnvelope: Decodable {
+        let data: [IGCommentItemResponse]
+    }
+
+    let id: String
+    let text: String?
+    let username: String?
+    let timestamp: String?
+    let like_count: Int?
+    let replies: RepliesEnvelope?
+
+    func toComment() -> InstagramComment {
+        InstagramComment(
+            id: id,
+            username: username ?? "instagram",
+            text: text ?? "",
+            timestamp: IGMediaItemResponse.parseInstagramTimestamp(timestamp) ?? Date(),
+            likeCount: like_count ?? 0,
+            replies: (replies?.data ?? []).map { $0.toComment() }
+        )
+    }
 }

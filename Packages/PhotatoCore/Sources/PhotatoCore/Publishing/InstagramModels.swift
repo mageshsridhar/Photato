@@ -17,22 +17,62 @@ public struct URLSessionHTTPTransport: HTTPTransport {
     }
 }
 
+public enum InstagramAPIBackend: String, Codable, Equatable, Sendable {
+    case instagramGraph
+    case facebookGraph
+
+    public var baseURL: String {
+        switch self {
+        case .instagramGraph: "https://graph.instagram.com/v25.0"
+        case .facebookGraph: "https://graph.facebook.com/v25.0"
+        }
+    }
+
+    public static func detect(forToken token: String) -> InstagramAPIBackend {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("EAA") ? .facebookGraph : .instagramGraph
+    }
+}
+
 public struct InstagramCredentials: Codable, Equatable, Sendable {
     public var accessToken: String
     public var userID: String
     public var username: String
     public var refreshedAt: Date
+    public var apiBackend: InstagramAPIBackend
 
-    public init(accessToken: String, userID: String, username: String, refreshedAt: Date = Date()) {
+    public init(
+        accessToken: String,
+        userID: String,
+        username: String,
+        refreshedAt: Date = Date(),
+        apiBackend: InstagramAPIBackend? = nil
+    ) {
         self.accessToken = accessToken
         self.userID = userID
         self.username = username
         self.refreshedAt = refreshedAt
+        self.apiBackend = apiBackend ?? .detect(forToken: accessToken)
     }
 
-    /// True when the 60-day long-lived token is older than 25 days and should be silently refreshed.
+    private enum CodingKeys: String, CodingKey {
+        case accessToken, userID, username, refreshedAt, apiBackend
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let token = try c.decode(String.self, forKey: .accessToken)
+        self.accessToken = token
+        self.userID = try c.decode(String.self, forKey: .userID)
+        self.username = try c.decode(String.self, forKey: .username)
+        self.refreshedAt = try c.decode(Date.self, forKey: .refreshedAt)
+        self.apiBackend = try c.decodeIfPresent(InstagramAPIBackend.self, forKey: .apiBackend)
+            ?? .detect(forToken: token)
+    }
+
+    /// True when a 60-day Instagram Login token is older than 25 days and should be silently refreshed.
     public var needsRefresh: Bool {
-        Date().timeIntervalSince(refreshedAt) > 25 * 24 * 60 * 60
+        apiBackend == .instagramGraph && Date().timeIntervalSince(refreshedAt) > 25 * 24 * 60 * 60
     }
 }
 

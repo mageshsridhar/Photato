@@ -207,6 +207,7 @@ struct InstagramSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var igTokenDraft = ""
+    @State private var igAccountIDDraft = ""
     @State private var b2KeyIDDraft = ""
     @State private var b2AppKeyDraft = ""
     @State private var b2BucketNameDraft = ""
@@ -251,17 +252,21 @@ struct InstagramSettingsSheet: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("@\(ig.username)")
                             .font(.subheadline.weight(.semibold))
-                        Text("Connected · Token auto-refreshes before 60 days")
+                        Text(ig.apiBackend == .facebookGraph
+                             ? "Connected via Meta Graph API (ID: \(ig.userID))"
+                             : "Connected · Token auto-refreshes before 60 days")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
                 }
 
-                Button("Refresh Token Now") {
-                    verifyRefreshIG()
+                if ig.apiBackend == .instagramGraph {
+                    Button("Refresh Token Now") {
+                        verifyRefreshIG()
+                    }
+                    .disabled(isVerifyingIG)
                 }
-                .disabled(isVerifyingIG)
 
                 Button("Disconnect Instagram", role: .destructive) {
                     store.disconnectInstagram()
@@ -269,8 +274,14 @@ struct InstagramSettingsSheet: View {
                 }
                 .disabled(isVerifyingIG)
             } else {
-                SecureField("Long-Lived Instagram Access Token", text: $igTokenDraft)
+                SecureField("Access Token (IGA… or EAA…)", text: $igTokenDraft)
                     .textContentType(.password)
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                    .autocorrectionDisabled()
+
+                TextField("Instagram Account ID (optional, shown under handle)", text: $igAccountIDDraft)
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
                     #endif
@@ -398,11 +409,16 @@ struct InstagramSettingsSheet: View {
         isVerifyingIG = true
         igMessage = nil
         let token = igTokenDraft
+        let accountID = igAccountIDDraft
         Task {
             defer { isVerifyingIG = false }
             do {
-                let saved = try await store.verifyAndSaveInstagram(accessToken: token)
+                let saved = try await store.verifyAndSaveInstagram(
+                    accessToken: token,
+                    accountIDOverride: accountID.isEmpty ? nil : accountID
+                )
                 igTokenDraft = ""
+                igAccountIDDraft = ""
                 igIsError = false
                 igMessage = "Connected as @\(saved.username)"
             } catch {

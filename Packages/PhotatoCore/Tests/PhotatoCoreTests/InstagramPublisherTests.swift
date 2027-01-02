@@ -251,6 +251,57 @@ struct InstagramPublisherTests {
         }
         #expect(deletedFileIDs.value == ["fid-fail"])
     }
+
+    @Test func `automatically routes EAA Facebook Login tokens to graph.facebook.com for verification and publishing`() async throws {
+        let transport = MockHTTPTransport { request in
+            let url = request.url!.absoluteString
+            if url.contains("b2_authorize_account") {
+                return (200, Data(#"{"authorizationToken":"auth","apiUrl":"https://api.b2.test","downloadUrl":"https://f.b2.test","allowed":{"bucketId":"bucket-123","bucketName":"photato-stage"}}"#.utf8))
+            }
+            if url.contains("b2_get_upload_url") {
+                return (200, Data(#"{"uploadUrl":"https://up.b2.test/put","authorizationToken":"up-tok"}"#.utf8))
+            }
+            if url.contains("up.b2.test/put") {
+                return (200, Data(#"{"fileId":"fid-fb","fileName":"stage.jpg"}"#.utf8))
+            }
+            if url.contains("b2_delete_file_version") {
+                return (200, Data(#"{}"#.utf8))
+            }
+            if url.contains("graph.facebook.com") && url.contains("/me/accounts") {
+                return (200, Data(#"{"data":[{"instagram_business_account":{"id":"17841461554739005","username":"friendwithframes"}}]}"#.utf8))
+            }
+            if url.contains("graph.facebook.com") && url.contains("/17841461554739005/media_publish") {
+                return (200, Data(#"{"id":"fb-published-1"}"#.utf8))
+            }
+            if url.contains("graph.facebook.com") && url.contains("/17841461554739005/media") {
+                return (200, Data(#"{"id":"fb-container-1"}"#.utf8))
+            }
+            if url.contains("graph.facebook.com") && url.contains("fb-container-1") {
+                return (200, Data(#"{"status_code":"FINISHED"}"#.utf8))
+            }
+            return (404, Data())
+        }
+
+        let publisher = InstagramPublisher(transport: transport, pollIntervalNanoseconds: 1_000)
+        let profile = try await publisher.fetchProfile(accessToken: "EAA_TEST_TOKEN")
+        #expect(profile.userID == "17841461554739005")
+        #expect(profile.username == "friendwithframes")
+        #expect(profile.apiBackend == .facebookGraph)
+
+        let fbCreds = InstagramCredentials(
+            accessToken: "EAA_TEST_TOKEN",
+            userID: profile.userID,
+            username: profile.username,
+            apiBackend: profile.apiBackend
+        )
+        let mediaID = try await publisher.publish(
+            jpegs: [Data("photo".utf8)],
+            caption: "Shot on film",
+            instagram: fbCreds,
+            b2: sampleB2
+        ) { _ in }
+        #expect(mediaID == "fb-published-1")
+    }
 }
 
 private final class LockedBox<T>: @unchecked Sendable {

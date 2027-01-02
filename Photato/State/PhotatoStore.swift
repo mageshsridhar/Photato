@@ -926,14 +926,18 @@ final class PhotatoStore {
     // MARK: - Instagram Direct Publishing (graph.instagram.com + Backblaze B2 Staging)
 
     @discardableResult
-    func verifyAndSaveInstagram(accessToken: String) async throws -> InstagramCredentials {
+    func verifyAndSaveInstagram(accessToken: String, accountIDOverride: String? = nil) async throws -> InstagramCredentials {
         let publisher = InstagramPublisher()
-        let profile = try await publisher.fetchProfile(accessToken: accessToken)
+        let profile = try await publisher.fetchProfile(
+            accessToken: accessToken,
+            accountIDOverride: accountIDOverride
+        )
         let credentials = InstagramCredentials(
             accessToken: accessToken.trimmingCharacters(in: .whitespacesAndNewlines),
             userID: profile.userID,
             username: profile.username,
-            refreshedAt: Date()
+            refreshedAt: Date(),
+            apiBackend: profile.apiBackend
         )
         KeychainCredentialsStore.saveInstagram(credentials)
         instagramAccount = credentials

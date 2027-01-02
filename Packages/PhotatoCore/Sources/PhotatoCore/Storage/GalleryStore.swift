@@ -214,7 +214,7 @@ public struct GalleryStore: Sendable {
         guard var post: PhotoPost = readJSON(at: fileURL) else {
             throw GalleryStoreError.postNotFound(id)
         }
-        post.isPostedToInstagram = isPosted ? true : nil
+        post.isPostedToInstagram = isPosted
         try writeJSON(post, to: fileURL)
         return post
     }

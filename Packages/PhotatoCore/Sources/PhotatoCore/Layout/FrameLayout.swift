@@ -10,9 +10,9 @@ public struct FrameLayout: Equatable, Sendable {
     public let ribbonRect: CGRect
 
     /// Reference ratios on the canonical 1080 × 1440 export canvas:
-    /// top = left = right = 38px; bottom Ribbon band = 102px (vertically centered).
-    private static let insetRatio: CGFloat = 38.0 / 1080.0
-    private static let ribbonBandRatio: CGFloat = 102.0 / 1080.0
+    /// top = left = right = 22px; bottom Ribbon band = 90px (vertically centered).
+    private static let insetRatio: CGFloat = 22.0 / 1080.0
+    private static let ribbonBandRatio: CGFloat = 90.0 / 1080.0
 
     public static func make(canvasSize: CGSize) -> FrameLayout {
         let inset = canvasSize.width * insetRatio

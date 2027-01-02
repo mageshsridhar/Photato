@@ -3,6 +3,7 @@ import SwiftUI
 
 enum EditorRoute: Hashable {
     case existing(UUID)
+    case post(UUID)
     case newPhoto
 }
 
@@ -16,17 +17,24 @@ struct ContentView: View {
             GalleryView(
                 store: store,
                 heroNamespace: heroNamespace,
-                onOpenNewPhoto: { data in
+                onOpenSinglePhoto: { data in
                     activeRoute = .newPhoto
                     Task { await store.importPhoto(data: data) }
                 },
-                onOpenNewPhotoURL: { url in
-                    activeRoute = .newPhoto
-                    Task { await store.importPhoto(from: url) }
+                onOpenPostBatch: { dataList, name in
+                    Task {
+                        if let post = await store.importBatchIntoNewPost(dataList: dataList, name: name) {
+                            activeRoute = .post(post.id)
+                        }
+                    }
                 },
                 onSelectItem: { item in
                     activeRoute = .existing(item.id)
                     Task { await store.openSavedItem(item) }
+                },
+                onSelectPost: { post in
+                    activeRoute = .post(post.id)
+                    Task { await store.openPost(post) }
                 }
             )
             .navigationDestination(item: $activeRoute) { route in
@@ -42,6 +50,9 @@ struct ContentView: View {
         case .existing(let id):
             EditorView(store: store)
                 .navigationTransition(.zoom(sourceID: id, in: heroNamespace))
+        case .post(let postID):
+            EditorView(store: store)
+                .navigationTransition(.zoom(sourceID: postID, in: heroNamespace))
         case .newPhoto:
             EditorView(store: store)
         }

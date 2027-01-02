@@ -26,6 +26,30 @@ nonisolated enum PhotoWork {
     }
 
     @concurrent
+    static func loadAndDecode(url: URL) async -> LoadedPhoto? {
+        guard let data = try? Data(contentsOf: url) else {
+            return nil
+        }
+        return await decode(data: data)
+    }
+
+    @concurrent
+    static func renderThumbnail(
+        previewImage: CGImage,
+        metadata: PhotoMetadata,
+        crop: CropState,
+        mat: MatStyle
+    ) async -> Data? {
+        try? FrameRenderer.exportJPEG(
+            image: previewImage,
+            metadata: metadata,
+            crop: crop,
+            mat: mat,
+            spec: ExportSpec(pixelWidth: 420, pixelHeight: 560, jpegQuality: 0.85)
+        )
+    }
+
+    @concurrent
     static func renderThumbnail(
         originalData: Data,
         metadata: PhotoMetadata,
@@ -82,13 +106,41 @@ struct ExportedJPEGDocument: FileDocument {
     }
 }
 
+/// Unified gallery entry representing either a user-named Post stack or an individual print.
+enum GalleryEntry: Identifiable, Hashable {
+    case post(PhotoPost, [FramedPhoto])
+    case single(FramedPhoto)
+
+    var id: UUID {
+        switch self {
+        case .post(let post, _): post.id
+        case .single(let item): item.id
+        }
+    }
+
+    var updatedAt: Date {
+        switch self {
+        case .post(let post, _): post.updatedAt
+        case .single(let item): item.updatedAt
+        }
+    }
+}
+
 /// Main-actor UI state store for Photato (shared across iPhone, iPad, and Mac).
 @Observable
 final class PhotatoStore {
     let galleryStore: GalleryStore
 
     var items: [FramedPhoto] = []
+    var posts: [PhotoPost] = []
+    private(set) var galleryEntries: [GalleryEntry] = []
+
     var activeItemID: UUID?
+    var activePostID: UUID?
+    var activePostName: String = ""
+    var activePostPhotoIDs: [UUID] = []
+    var slideChangeToken: Int = 0
+
     var originalData: Data?
     var previewImage: CGImage?
     var activeAura: PhotoAuraPalette = .neutralWarm
@@ -97,15 +149,18 @@ final class PhotatoStore {
     var mat: MatStyle = .white
 
     var isLoadingPhoto = false
+    var isImportingBatch = false
+    var importProgressMessage: String?
+    var importProgressFraction: Double?
     var isExporting = false
-    var didJustSave = false
-    var saveFeedbackCount = 0
     var statusMessage: String?
     var errorMessage: String?
     var shareFileURL: URL?
 
+    private var isSuppressingAutoSave = false
+    private var autoSaveTask: Task<Void, Never>?
     private var statusTask: Task<Void, Never>?
-    private var savedBadgeTask: Task<Void, Never>?
+    private var pendingDiskTask: Task<Void, Never>?
 
     init(galleryStore: GalleryStore = GalleryStore(rootURL: GalleryStore.defaultRootURL())) {
         self.galleryStore = galleryStore
@@ -116,11 +171,90 @@ final class PhotatoStore {
         previewImage != nil && originalData != nil
     }
 
-    func reloadGallery() {
-        items = (try? galleryStore.loadItems()) ?? []
+    var isEditingPost: Bool {
+        activePostID != nil && !activePostPhotoIDs.isEmpty
     }
 
+    var activePostItems: [FramedPhoto] {
+        let lookup = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        return activePostPhotoIDs.compactMap { lookup[$0] }
+    }
+
+    var activeSlideIndex: Int {
+        guard let activeItemID, let idx = activePostPhotoIDs.firstIndex(of: activeItemID) else {
+            return 0
+        }
+        return idx
+    }
+
+    private func activeSlideDiffersFromSaved(id: UUID) -> Bool {
+        guard let saved = items.first(where: { $0.id == id }) else { return false }
+        return metadata != saved.metadata || cropsDiffer(crop.clamped(), saved.crop.clamped())
+    }
+
+    private func cropsDiffer(_ lhs: CropState, _ rhs: CropState) -> Bool {
+        abs(lhs.zoom - rhs.zoom) > 1e-6
+            || abs(lhs.panX - rhs.panX) > 1e-6
+            || abs(lhs.panY - rhs.panY) > 1e-6
+    }
+
+    /// Rebuilds the cached gallery feed ordered by most recently updated, grouping post photos into stacked post cards.
+    private func rebuildGalleryEntries() {
+        let lookup = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        var groupedIDs = Set<UUID>()
+        var entries: [GalleryEntry] = []
+
+        for post in posts {
+            let photos = post.photoIDs.compactMap { lookup[$0] }
+            guard !photos.isEmpty else { continue }
+            groupedIDs.formUnion(photos.map(\.id))
+            entries.append(.post(post, photos))
+        }
+
+        for item in items where !groupedIDs.contains(item.id) {
+            entries.append(.single(item))
+        }
+
+        galleryEntries = entries.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    var ungroupedItems: [FramedPhoto] {
+        let groupedIDs = Set(posts.flatMap(\.photoIDs))
+        return items.filter { !groupedIDs.contains($0.id) }
+    }
+
+    private func enqueueDiskWrite(_ work: @escaping @Sendable () -> Void) {
+        let previous = pendingDiskTask
+        pendingDiskTask = Task.detached(priority: .utility) {
+            await previous?.value
+            work()
+        }
+    }
+
+    private func flushDiskWrites() async {
+        await pendingDiskTask?.value
+    }
+
+    func reloadGallery() {
+        let catalog = (try? galleryStore.loadCatalog()) ?? GalleryCatalog()
+        applyCatalog(catalog)
+    }
+
+    private func applyCatalog(_ catalog: GalleryCatalog) {
+        items = catalog.items
+        posts = catalog.posts
+        rebuildGalleryEntries()
+
+        if let activePostID, let refreshed = posts.first(where: { $0.id == activePostID }) {
+            activePostName = refreshed.name
+            activePostPhotoIDs = refreshed.photoIDs
+        }
+    }
+
+    // MARK: - Single & Batch Import
+
     func importPhoto(data: Data) async {
+        flushAutoSave()
         isLoadingPhoto = true
         errorMessage = nil
         defer { isLoadingPhoto = false }
@@ -130,27 +264,171 @@ final class PhotatoStore {
             return
         }
 
-        activeItemID = nil
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded())
+        let newItem = FramedPhoto(
+            createdAt: now,
+            updatedAt: now,
+            metadata: loaded.metadata,
+            crop: .identity,
+            mat: .white
+        )
+
+        isSuppressingAutoSave = true
+        activePostID = nil
+        activePostName = ""
+        activePostPhotoIDs = []
+        activeItemID = newItem.id
         originalData = loaded.originalData
         previewImage = loaded.previewImage
         activeAura = loaded.aura
         metadata = loaded.metadata
         crop = .identity
-        didJustSave = false
+        mat = .white
         shareFileURL = nil
+        isSuppressingAutoSave = false
+
+        items.insert(newItem, at: 0)
+        rebuildGalleryEntries()
+
+        let storeRef = galleryStore
+        let preview = loaded.previewImage
+        let original = loaded.originalData
+        let meta = loaded.metadata
+        let initialCacheKey = "\(newItem.id.uuidString)-\(newItem.updatedAt.timeIntervalSince1970)"
+        enqueueDiskWrite {
+            let thumb = try? FrameRenderer.exportJPEG(
+                image: preview,
+                metadata: meta,
+                crop: .identity,
+                mat: .white,
+                spec: ExportSpec(pixelWidth: 420, pixelHeight: 560, jpegQuality: 0.85)
+            )
+            if let saved = try? storeRef.save(originalData: original, item: newItem, thumbnailData: thumb),
+               let thumb {
+                ThumbnailCache.shared.store(thumbnailData: thumb, forKey: initialCacheKey)
+                let savedKey = "\(saved.id.uuidString)-\(saved.updatedAt.timeIntervalSince1970)"
+                if savedKey != initialCacheKey {
+                    ThumbnailCache.shared.store(thumbnailData: thumb, forKey: savedKey)
+                }
+            }
+        }
     }
 
     func importPhoto(from url: URL) async {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer {
-            if accessed { url.stopAccessingSecurityScopedResource() }
-        }
-        do {
-            let data = try Data(contentsOf: url)
-            await importPhoto(data: data)
-        } catch {
+        guard let data = readSecurityScopedData(from: url) else {
             errorMessage = "Unable to open the selected file."
+            return
         }
+        await importPhoto(data: data)
+    }
+
+    func updateImportProgress(completed: Int, total: Int, verb: String) {
+        isImportingBatch = true
+        if total <= 1 {
+            importProgressMessage = "\(verb) photo…"
+            importProgressFraction = nil
+        } else {
+            let shown = min(completed + 1, total)
+            importProgressMessage = "\(verb) \(shown) of \(total) photos…"
+            importProgressFraction = Double(completed) / Double(total)
+        }
+    }
+
+    func finishImportProgress() {
+        isImportingBatch = false
+        importProgressMessage = nil
+        importProgressFraction = nil
+    }
+
+    /// Imports multiple photos at once, saves each with EXIF + white-mat thumbnail, groups them into a named Post, and opens it.
+    @discardableResult
+    func importBatchIntoNewPost(dataList: [Data], name: String) async -> PhotoPost? {
+        guard !dataList.isEmpty else { return nil }
+        isLoadingPhoto = true
+        errorMessage = nil
+        updateImportProgress(completed: 0, total: dataList.count, verb: "Framing")
+        defer {
+            finishImportProgress()
+            isLoadingPhoto = false
+        }
+
+        await flushDiskWrites()
+
+        var savedIDs: [UUID] = []
+        for (idx, data) in dataList.enumerated() {
+            updateImportProgress(completed: idx, total: dataList.count, verb: "Framing")
+            guard let loaded = await PhotoWork.decode(data: data) else { continue }
+            let thumb = await PhotoWork.renderThumbnail(
+                previewImage: loaded.previewImage,
+                metadata: loaded.metadata,
+                crop: .identity,
+                mat: .white
+            )
+            let newItem = FramedPhoto(metadata: loaded.metadata, crop: .identity, mat: .white)
+            if let saved = try? galleryStore.save(originalData: loaded.originalData, item: newItem, thumbnailData: thumb) {
+                savedIDs.append(saved.id)
+            }
+        }
+
+        guard !savedIDs.isEmpty else {
+            errorMessage = "Could not read the selected photographs."
+            return nil
+        }
+
+        let resolvedName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Untitled Post"
+            : name.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        do {
+            let post = try galleryStore.createPost(name: resolvedName, photoIDs: savedIDs)
+            reloadGallery()
+            await openPost(post)
+            return post
+        } catch {
+            errorMessage = "Could not create post group."
+            return nil
+        }
+    }
+
+    func appendPhotosToActivePost(dataList: [Data]) async {
+        guard let postID = activePostID, !dataList.isEmpty else { return }
+        flushAutoSave()
+        errorMessage = nil
+        updateImportProgress(completed: 0, total: dataList.count, verb: "Adding")
+        defer { finishImportProgress() }
+
+        await flushDiskWrites()
+
+        var addedIDs: [UUID] = []
+        for (idx, data) in dataList.enumerated() {
+            updateImportProgress(completed: idx, total: dataList.count, verb: "Adding")
+            guard let loaded = await PhotoWork.decode(data: data) else { continue }
+            let thumb = await PhotoWork.renderThumbnail(
+                previewImage: loaded.previewImage,
+                metadata: loaded.metadata,
+                crop: .identity,
+                mat: .white
+            )
+            let newItem = FramedPhoto(metadata: loaded.metadata, crop: .identity, mat: .white)
+            if let saved = try? galleryStore.save(originalData: loaded.originalData, item: newItem, thumbnailData: thumb) {
+                addedIDs.append(saved.id)
+            }
+        }
+
+        guard !addedIDs.isEmpty else { return }
+        let merged = activePostPhotoIDs + addedIDs
+        if let updated = try? galleryStore.updatePostPhotos(id: postID, photoIDs: merged) {
+            reloadGallery()
+            activePostPhotoIDs = updated.photoIDs
+            if let firstAdded = addedIDs.first {
+                await loadSlideItem(id: firstAdded)
+            }
+            showStatus(addedIDs.count == 1 ? "Added 1 photo to post" : "Added \(addedIDs.count) photos to post")
+        }
+    }
+
+    func readDataFromURLs(_ urls: [URL]) -> [Data] {
+        urls.compactMap { readSecurityScopedData(from: $0) }
     }
 
     func loadSample(_ sample: SamplePhotoGenerator.Sample) async {
@@ -158,78 +436,367 @@ final class PhotatoStore {
         await importPhoto(data: data)
     }
 
+    // MARK: - Opening & Navigating Saved Prints & Posts
+
     func openSavedItem(_ item: FramedPhoto) async {
+        flushAutoSave()
+        activePostID = nil
+        activePostName = ""
+        activePostPhotoIDs = []
+        await loadSlideItem(id: item.id)
+    }
+
+    func openPost(_ post: PhotoPost) async {
+        flushAutoSave()
+        activePostID = post.id
+        activePostName = post.name
+        activePostPhotoIDs = post.photoIDs
+        if let firstID = post.photoIDs.first {
+            await loadSlideItem(id: firstID)
+        }
+    }
+
+    func switchSlide(to itemID: UUID) async {
+        guard itemID != activeItemID else { return }
+        flushAutoSave()
+        await loadSlideItem(id: itemID, animateSlide: true)
+    }
+
+    /// Debounces silent auto-save when the user pans, zooms, or edits EXIF so gestures never stall.
+    func scheduleAutoSave() {
+        guard !isSuppressingAutoSave, let activeItemID, activeSlideDiffersFromSaved(id: activeItemID) else {
+            return
+        }
+        autoSaveTask?.cancel()
+        autoSaveTask = Task {
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            persistActiveSlideIfDirty()
+        }
+    }
+
+    /// Immediately commits any pending edit to memory and dispatches thumbnail + disk persistence off the main actor.
+    func flushAutoSave() {
+        autoSaveTask?.cancel()
+        autoSaveTask = nil
+        persistActiveSlideIfDirty()
+    }
+
+    private func persistActiveSlideIfDirty() {
+        guard let activeItemID,
+              activeSlideDiffersFromSaved(id: activeItemID),
+              let idx = items.firstIndex(where: { $0.id == activeItemID }) else {
+            return
+        }
+
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded())
+        var updatedItem = items[idx]
+        let clampedCrop = crop.clamped()
+        updatedItem.metadata = metadata
+        updatedItem.crop = clampedCrop
+        updatedItem.mat = .white
+        updatedItem.updatedAt = now
+        items[idx] = updatedItem
+        items.sort { $0.updatedAt > $1.updatedAt }
+
+        if let postIdx = posts.firstIndex(where: { $0.photoIDs.contains(activeItemID) }) {
+            posts[postIdx].updatedAt = now
+            posts.sort { $0.updatedAt > $1.updatedAt }
+        }
+        rebuildGalleryEntries()
+
+        let storeRef = galleryStore
+        let preview = previewImage
+        let original = originalData
+        let snapshot = updatedItem
+        let optimisticKey = "\(snapshot.id.uuidString)-\(snapshot.updatedAt.timeIntervalSince1970)"
+        enqueueDiskWrite {
+            let thumb: Data?
+            if let preview {
+                thumb = try? FrameRenderer.exportJPEG(
+                    image: preview,
+                    metadata: snapshot.metadata,
+                    crop: snapshot.crop,
+                    mat: .white,
+                    spec: ExportSpec(pixelWidth: 420, pixelHeight: 560, jpegQuality: 0.85)
+                )
+            } else if let original,
+                      let source = ImageLoader.loadOrientedCGImage(from: original, maxPixelSize: 1200) {
+                thumb = try? FrameRenderer.exportJPEG(
+                    image: source,
+                    metadata: snapshot.metadata,
+                    crop: snapshot.crop,
+                    mat: .white,
+                    spec: ExportSpec(pixelWidth: 420, pixelHeight: 560, jpegQuality: 0.85)
+                )
+            } else {
+                thumb = nil
+            }
+
+            if let persisted = try? storeRef.update(item: snapshot, thumbnailData: thumb),
+               let thumb {
+                ThumbnailCache.shared.store(thumbnailData: thumb, forKey: optimisticKey)
+                let persistedKey = "\(persisted.id.uuidString)-\(persisted.updatedAt.timeIntervalSince1970)"
+                if persistedKey != optimisticKey {
+                    ThumbnailCache.shared.store(thumbnailData: thumb, forKey: persistedKey)
+                }
+            }
+        }
+    }
+
+    private func loadSlideItem(id: UUID, animateSlide: Bool = false) async {
+        await flushDiskWrites()
+        guard let item = items.first(where: { $0.id == id }) else { return }
         isLoadingPhoto = true
         errorMessage = nil
         defer { isLoadingPhoto = false }
 
-        do {
-            let data = try galleryStore.originalData(for: item)
-            guard let loaded = await PhotoWork.decode(data: data) else {
-                errorMessage = "Could not load original photo from gallery."
-                return
-            }
-            activeItemID = item.id
-            originalData = data
-            previewImage = loaded.previewImage
-            activeAura = loaded.aura
-            metadata = item.metadata
-            crop = item.crop
-            mat = .white
-            didJustSave = false
-            shareFileURL = nil
-        } catch {
+        let url = galleryStore.originalURL(for: item)
+        guard let loaded = await PhotoWork.loadAndDecode(url: url) else {
             errorMessage = "Saved photo file could not be read."
+            return
+        }
+
+        // Re-fetch latest in-memory metadata/crop in case an auto-save updated it while decoding
+        let latest = items.first(where: { $0.id == id }) ?? item
+        isSuppressingAutoSave = true
+        activeItemID = latest.id
+        originalData = loaded.originalData
+        previewImage = loaded.previewImage
+        activeAura = loaded.aura
+        metadata = latest.metadata
+        crop = latest.crop
+        mat = .white
+        shareFileURL = nil
+        isSuppressingAutoSave = false
+        if animateSlide {
+            slideChangeToken += 1
         }
     }
 
-    func saveToGallery() async {
-        guard let originalData else { return }
-        let thumb = await PhotoWork.renderThumbnail(
-            originalData: originalData,
-            metadata: metadata,
-            crop: crop,
-            mat: mat
-        )
+    // MARK: - Post Management
 
-        do {
-            if let existingID = activeItemID,
-               var existing = items.first(where: { $0.id == existingID }) {
-                existing.metadata = metadata
-                existing.crop = crop.clamped()
-                existing.mat = mat
-                _ = try galleryStore.update(item: existing, thumbnailData: thumb)
-            } else {
-                let newItem = FramedPhoto(metadata: metadata, crop: crop.clamped(), mat: mat)
-                let saved = try galleryStore.save(originalData: originalData, item: newItem, thumbnailData: thumb)
-                activeItemID = saved.id
-            }
-            reloadGallery()
-            triggerSavedCelebration()
-        } catch {
-            errorMessage = "Could not save to gallery."
+    @discardableResult
+    func createPostFromSelection(name: String, photoIDs: [UUID]) -> PhotoPost? {
+        guard !photoIDs.isEmpty else { return nil }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = trimmed.isEmpty ? "Untitled Post" : trimmed
+
+        let validIDs = Set(items.map(\.id))
+        var seen = Set<UUID>()
+        let deduped = photoIDs.filter { validIDs.contains($0) && seen.insert($0).inserted }
+        guard !deduped.isEmpty else { return nil }
+
+        // Optimistic in-memory update so grid reflows at 120fps without waiting on disk
+        let claimed = Set(deduped)
+        for idx in posts.indices {
+            posts[idx].photoIDs.removeAll { claimed.contains($0) }
+        }
+        posts.removeAll { $0.photoIDs.isEmpty }
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded())
+        let optimisticPost = PhotoPost(name: resolvedName, createdAt: now, updatedAt: now, photoIDs: deduped)
+        posts.insert(optimisticPost, at: 0)
+        rebuildGalleryEntries()
+
+        let storeRef = galleryStore
+        let postID = optimisticPost.id
+        enqueueDiskWrite {
+            _ = try? storeRef.createPost(id: postID, name: resolvedName, photoIDs: deduped)
+        }
+
+        return optimisticPost
+    }
+
+    func renamePost(id: UUID, name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        if let idx = posts.firstIndex(where: { $0.id == id }) {
+            posts[idx].name = trimmed
+            posts[idx].updatedAt = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded())
+            posts.sort { $0.updatedAt > $1.updatedAt }
+            rebuildGalleryEntries()
+        }
+        if activePostID == id {
+            activePostName = trimmed
+        }
+
+        let storeRef = galleryStore
+        enqueueDiskWrite {
+            _ = try? storeRef.renamePost(id: id, name: trimmed)
         }
     }
 
-    private func triggerSavedCelebration() {
-        saveFeedbackCount += 1
-        savedBadgeTask?.cancel()
-        didJustSave = true
-        savedBadgeTask = Task {
-            try? await Task.sleep(for: .seconds(1.6))
-            if !Task.isCancelled {
-                didJustSave = false
+    func moveSlideInActivePost(id: UUID, offset: Int) {
+        guard let postID = activePostID,
+              let fromIdx = activePostPhotoIDs.firstIndex(of: id) else { return }
+        let toIdx = fromIdx + offset
+        guard activePostPhotoIDs.indices.contains(toIdx) else { return }
+        var reordered = activePostPhotoIDs
+        let moved = reordered.remove(at: fromIdx)
+        reordered.insert(moved, at: toIdx)
+
+        activePostPhotoIDs = reordered
+        if let idx = posts.firstIndex(where: { $0.id == postID }) {
+            posts[idx].photoIDs = reordered
+            rebuildGalleryEntries()
+        }
+
+        let storeRef = galleryStore
+        let reorderedIDs = reordered
+        enqueueDiskWrite {
+            _ = try? storeRef.updatePostPhotos(id: postID, photoIDs: reorderedIDs)
+        }
+    }
+
+    func removeSlideFromActivePost(id: UUID) async {
+        guard let postID = activePostID else { return }
+        if activeItemID != id {
+            flushAutoSave()
+        } else {
+            autoSaveTask?.cancel()
+            autoSaveTask = nil
+        }
+        var remaining = activePostPhotoIDs
+        remaining.removeAll { $0 == id }
+        let storeRef = galleryStore
+
+        if remaining.isEmpty {
+            posts.removeAll { $0.id == postID }
+            activePostID = nil
+            activePostName = ""
+            activePostPhotoIDs = []
+            rebuildGalleryEntries()
+            enqueueDiskWrite {
+                try? storeRef.ungroupPost(id: postID)
             }
+            return
+        }
+
+        activePostPhotoIDs = remaining
+        if let idx = posts.firstIndex(where: { $0.id == postID }) {
+            posts[idx].photoIDs = remaining
+        }
+        rebuildGalleryEntries()
+        let remainingIDs = remaining
+        enqueueDiskWrite {
+            _ = try? storeRef.updatePostPhotos(id: postID, photoIDs: remainingIDs)
+        }
+
+        if activeItemID == id, let nextID = remaining.first {
+            await loadSlideItem(id: nextID)
+        }
+    }
+
+    func ungroupPost(_ post: PhotoPost) {
+        posts.removeAll { $0.id == post.id }
+        if activePostID == post.id {
+            activePostID = nil
+            activePostName = ""
+            activePostPhotoIDs = []
+        }
+        rebuildGalleryEntries()
+
+        let storeRef = galleryStore
+        let postID = post.id
+        enqueueDiskWrite {
+            try? storeRef.ungroupPost(id: postID)
+        }
+    }
+
+    func deletePost(_ post: PhotoPost) {
+        let photoIDSet = Set(post.photoIDs)
+        posts.removeAll { $0.id == post.id }
+        items.removeAll { photoIDSet.contains($0.id) }
+        if activePostID == post.id {
+            autoSaveTask?.cancel()
+            activePostID = nil
+            activePostName = ""
+            activePostPhotoIDs = []
+            activeItemID = nil
+        }
+        rebuildGalleryEntries()
+
+        let storeRef = galleryStore
+        let postID = post.id
+        enqueueDiskWrite {
+            try? storeRef.deletePost(id: postID)
         }
     }
 
     func deleteItem(_ item: FramedPhoto) {
-        try? galleryStore.delete(id: item.id)
+        items.removeAll { $0.id == item.id }
+        for idx in posts.indices {
+            posts[idx].photoIDs.removeAll { $0 == item.id }
+        }
+        posts.removeAll { $0.photoIDs.isEmpty }
         if activeItemID == item.id {
+            autoSaveTask?.cancel()
             activeItemID = nil
         }
-        reloadGallery()
+        rebuildGalleryEntries()
+
+        let storeRef = galleryStore
+        let itemID = item.id
+        enqueueDiskWrite {
+            try? storeRef.delete(id: itemID)
+        }
     }
+
+    func deleteEntries(ids: [UUID]) {
+        let idSet = Set(ids)
+        let matchingPostIDs = posts.filter { idSet.contains($0.id) }.map(\.id)
+        let postPhotoIDs = Set(posts.filter { idSet.contains($0.id) }.flatMap(\.photoIDs))
+        let matchingItemIDs = items.filter { idSet.contains($0.id) && !postPhotoIDs.contains($0.id) }.map(\.id)
+
+        posts.removeAll { idSet.contains($0.id) }
+        items.removeAll { idSet.contains($0.id) || postPhotoIDs.contains($0.id) }
+        for idx in posts.indices {
+            posts[idx].photoIDs.removeAll { idSet.contains($0) || postPhotoIDs.contains($0) }
+        }
+        posts.removeAll { $0.photoIDs.isEmpty }
+
+        if let activePostID, idSet.contains(activePostID) {
+            autoSaveTask?.cancel()
+            self.activePostID = nil
+            activePostName = ""
+            activePostPhotoIDs = []
+            activeItemID = nil
+        }
+        if let activeItemID, idSet.contains(activeItemID) || postPhotoIDs.contains(activeItemID) {
+            autoSaveTask?.cancel()
+            self.activeItemID = nil
+        }
+        rebuildGalleryEntries()
+
+        let storeRef = galleryStore
+        enqueueDiskWrite {
+            for postID in matchingPostIDs {
+                try? storeRef.deletePost(id: postID)
+            }
+            for itemID in matchingItemIDs {
+                try? storeRef.delete(id: itemID)
+            }
+        }
+    }
+
+    /// Expands a selection of gallery entry IDs (single prints and/or posts) into an ordered list of photo IDs.
+    func expandedPhotoIDs(forEntryIDs entryIDs: [UUID]) -> [UUID] {
+        var result: [UUID] = []
+        var seen = Set<UUID>()
+        for id in entryIDs {
+            if let post = posts.first(where: { $0.id == id }) {
+                for photoID in post.photoIDs where seen.insert(photoID).inserted {
+                    result.append(photoID)
+                }
+            } else if items.contains(where: { $0.id == id }), seen.insert(id).inserted {
+                result.append(id)
+            }
+        }
+        return result
+    }
+
+    // MARK: - Single & Carousel Export
 
     func prepareExportJPEG() async -> Data? {
         guard let originalData else { return nil }
@@ -241,7 +808,7 @@ final class PhotatoStore {
                 originalData: originalData,
                 metadata: metadata,
                 crop: crop.clamped(),
-                mat: mat
+                mat: .white
             )
             let url = FileManager.default.temporaryDirectory
                 .appendingPathComponent("Photato-1080x1440-\(UUID().uuidString.prefix(6)).jpg")
@@ -254,10 +821,51 @@ final class PhotatoStore {
         }
     }
 
+    func renderActivePostJPEGs() async -> [Data] {
+        flushAutoSave()
+        await flushDiskWrites()
+        let postItems = activePostItems
+        guard !postItems.isEmpty else { return [] }
+
+        isExporting = true
+        defer { isExporting = false }
+
+        var exports: [Data] = []
+        for item in postItems {
+            let origURL = galleryStore.originalURL(for: item)
+            guard let orig = await Task.detached(priority: .userInitiated, operation: {
+                try? Data(contentsOf: origURL)
+            }).value else { continue }
+            let resolvedMeta = item.id == activeItemID ? metadata : item.metadata
+            let resolvedCrop = (item.id == activeItemID ? crop : item.crop).clamped()
+            if let jpeg = try? await PhotoWork.renderExportJPEG(
+                originalData: orig,
+                metadata: resolvedMeta,
+                crop: resolvedCrop,
+                mat: .white
+            ) {
+                exports.append(jpeg)
+            }
+        }
+        return exports
+    }
+
     #if os(iOS)
     func exportToPhotosLibrary() async {
         guard let data = await prepareExportJPEG() else { return }
+        await saveJPEGsToPhotosLibrary([data], successMessage: "Saved 1080 × 1440 to Photos")
+    }
 
+    func exportActivePostToPhotosLibrary() async {
+        let jpegs = await renderActivePostJPEGs()
+        guard !jpegs.isEmpty else {
+            errorMessage = "Export failed. Please try again."
+            return
+        }
+        await saveJPEGsToPhotosLibrary(jpegs, successMessage: "Saved \(jpegs.count) photos to Photos")
+    }
+
+    private func saveJPEGsToPhotosLibrary(_ jpegs: [Data], successMessage: String) async {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
             errorMessage = "Allow Photos access in Settings to save exports directly to your library."
@@ -265,13 +873,46 @@ final class PhotatoStore {
         }
 
         do {
-            try await PHPhotoLibrary.shared().performChanges {
-                let request = PHAssetCreationRequest.forAsset()
-                request.addResource(with: .photo, data: data, options: nil)
+            for data in jpegs {
+                try await PHPhotoLibrary.shared().performChanges {
+                    let request = PHAssetCreationRequest.forAsset()
+                    request.addResource(with: .photo, data: data, options: nil)
+                }
             }
-            showStatus("Saved 1080 × 1440 to Photos")
+            showStatus(successMessage)
         } catch {
             errorMessage = "Could not save to Photos library."
+        }
+    }
+    #endif
+
+    #if os(macOS)
+    func exportActivePostToFolder(_ folderURL: URL) async {
+        let jpegs = await renderActivePostJPEGs()
+        guard !jpegs.isEmpty else {
+            errorMessage = "Export failed. Please try again."
+            return
+        }
+
+        let accessed = folderURL.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { folderURL.stopAccessingSecurityScopedResource() }
+        }
+
+        let slug = activePostName
+            .replacingOccurrences(of: "/", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = slug.isEmpty ? "Photato" : slug
+
+        do {
+            for (idx, data) in jpegs.enumerated() {
+                let filename = String(format: "%@-%02d-1080x1440.jpg", prefix, idx + 1)
+                let dest = folderURL.appendingPathComponent(filename)
+                try data.write(to: dest, options: .atomic)
+            }
+            showStatus("Exported \(jpegs.count) photos to \(folderURL.lastPathComponent)")
+        } catch {
+            errorMessage = "Could not save files to the selected folder."
         }
     }
     #endif
@@ -289,5 +930,13 @@ final class PhotatoStore {
                 statusMessage = nil
             }
         }
+    }
+
+    private func readSecurityScopedData(from url: URL) -> Data? {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { url.stopAccessingSecurityScopedResource() }
+        }
+        return try? Data(contentsOf: url)
     }
 }

@@ -130,7 +130,7 @@ public struct GalleryStore: Sendable {
     // MARK: - Post Groups
 
     @discardableResult
-    public func createPost(name: String, photoIDs: [UUID]) throws -> PhotoPost {
+    public func createPost(id: UUID = UUID(), name: String, photoIDs: [UUID]) throws -> PhotoPost {
         try ensureDirectories()
         var catalog = try loadCatalog()
         let validIDs = Set(catalog.items.map(\.id))
@@ -144,7 +144,7 @@ public struct GalleryStore: Sendable {
         catalog.posts.removeAll { $0.photoIDs.isEmpty }
 
         let now = normalizedNow()
-        let post = PhotoPost(name: name, createdAt: now, updatedAt: now, photoIDs: deduped)
+        let post = PhotoPost(id: id, name: name, createdAt: now, updatedAt: now, photoIDs: deduped)
         catalog.posts.insert(post, at: 0)
         try writeCatalog(catalog)
         return post

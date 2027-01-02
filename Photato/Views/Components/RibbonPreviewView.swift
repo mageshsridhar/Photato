@@ -18,6 +18,16 @@ extension RGBAColor {
     }
 }
 
+/// Cached Geist cap-height ratios so live framing never allocates `CTFont` objects per frame.
+nonisolated private enum RibbonFontMetrics {
+    static let mediumCapRatio: CGFloat = CTFontGetCapHeight(RibbonFont.ctFont(size: 100, semibold: false)) / 100.0
+    static let semiboldCapRatio: CGFloat = CTFontGetCapHeight(RibbonFont.ctFont(size: 100, semibold: true)) / 100.0
+
+    static func capHeight(fontSize: CGFloat, semibold: Bool) -> CGFloat {
+        fontSize * (semibold ? semiboldCapRatio : mediumCapRatio)
+    }
+}
+
 /// Interactive locked 3:4 mat preview with 1:1 drag/pinch crop and exact two-group optical Ribbon.
 struct RibbonPreviewView: View {
     let image: CGImage
@@ -46,14 +56,19 @@ struct RibbonPreviewView: View {
                 photoViewport(layout: layout, palette: palette)
                     .offset(x: layout.photoRect.minX, y: layout.photoRect.minY)
 
-                // Exact two-group single-line Ribbon centered vertically in the bottom band
-                ribbonBand(layout: layout, palette: palette, scale: scale)
+                // Exact two-group single-line Ribbon centered vertically in the bottom band (Equatable: skipped during crop drags)
+                RibbonBandView(metadata: metadata, palette: palette, scale: scale)
+                    .equatable()
                     .frame(width: layout.ribbonRect.width, height: layout.ribbonRect.height)
                     .offset(x: layout.ribbonRect.minX, y: layout.ribbonRect.minY)
             }
             .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-            .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
-            .shadow(color: .black.opacity(0.16), radius: 18, y: 10)
+            .background {
+                // Cast shadow from a solid rounded rect so CoreAnimation uses a fast hardware shadow path
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .fill(palette.background.swiftUIColor)
+                    .shadow(color: .black.opacity(0.16), radius: 16, y: 9)
+            }
             .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: mat)
         }
         .aspectRatio(3.0 / 4.0, contentMode: .fit)
@@ -69,74 +84,87 @@ struct RibbonPreviewView: View {
         let imageSize = CGSize(width: CGFloat(image.width), height: CGFloat(image.height))
         let drawRect = crop.imageDrawRect(imageSize: imageSize, in: localViewport)
 
-        ZStack(alignment: .topLeading) {
-            Color(white: 0.1)
-
-            Image(decorative: image, scale: 1.0)
-                .resizable()
-                .interpolation(.high)
-                .frame(width: drawRect.width, height: drawRect.height)
-                .offset(x: drawRect.minX, y: drawRect.minY)
-
-            // Subtle rule-of-thirds overlay shown ONLY while actively panning or zooming
-            RuleOfThirdsGrid()
-                .stroke(.white.opacity(0.45), lineWidth: 0.75)
-                .overlay(Rectangle().stroke(.white.opacity(0.55), lineWidth: 1))
-                .opacity(isInteracting ? 1 : 0)
-                .animation(.easeOut(duration: PhotatoMotion.quick), value: isInteracting)
-        }
-        .frame(width: layout.photoRect.width, height: layout.photoRect.height)
-        .clipped()
-        .overlay(
-            Rectangle()
-                .strokeBorder(palette.photoOutline.swiftUIColor, lineWidth: 1)
-        )
-        .contentShape(Rectangle())
-        .gesture(
-            DragGesture(minimumDistance: 1)
-                .onChanged { value in
-                    if dragStartCrop == nil {
-                        dragStartCrop = crop
+        Color(white: 0.1)
+            .frame(width: layout.photoRect.width, height: layout.photoRect.height)
+            .overlay(alignment: .topLeading) {
+                Image(decorative: image, scale: 1.0)
+                    .resizable()
+                    .interpolation(.medium)
+                    .frame(width: drawRect.width, height: drawRect.height)
+                    .offset(x: drawRect.minX, y: drawRect.minY)
+            }
+            .overlay {
+                // Subtle rule-of-thirds overlay shown ONLY while actively panning or zooming
+                RuleOfThirdsGrid()
+                    .stroke(.white.opacity(0.45), lineWidth: 0.75)
+                    .overlay(Rectangle().stroke(.white.opacity(0.55), lineWidth: 1))
+                    .opacity(isInteracting ? 1 : 0)
+                    .animation(.easeOut(duration: PhotatoMotion.quick), value: isInteracting)
+            }
+            .clipped()
+            .overlay(
+                Rectangle()
+                    .strokeBorder(palette.photoOutline.swiftUIColor, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { value in
+                        if dragStartCrop == nil {
+                            dragStartCrop = crop
+                        }
+                        isInteracting = true
+                        if let start = dragStartCrop {
+                            crop = start.applyingPanDelta(
+                                dx: value.translation.width,
+                                dy: value.translation.height,
+                                imageSize: imageSize,
+                                viewportSize: layout.photoRect.size
+                            )
+                        }
                     }
-                    isInteracting = true
-                    if let start = dragStartCrop {
-                        crop = start.applyingPanDelta(
-                            dx: value.translation.width,
-                            dy: value.translation.height,
-                            imageSize: imageSize,
-                            viewportSize: layout.photoRect.size
-                        )
+                    .onEnded { _ in
+                        dragStartCrop = nil
+                        isInteracting = false
                     }
-                }
-                .onEnded { _ in
-                    dragStartCrop = nil
-                    isInteracting = false
-                }
-        )
-        .simultaneousGesture(
-            MagnifyGesture()
-                .onChanged { value in
-                    if pinchStartZoom == nil {
-                        pinchStartZoom = crop.zoom
+            )
+            .simultaneousGesture(
+                MagnifyGesture()
+                    .onChanged { value in
+                        if pinchStartZoom == nil {
+                            pinchStartZoom = crop.zoom
+                        }
+                        isInteracting = true
+                        if let base = pinchStartZoom {
+                            crop = CropState(
+                                zoom: base * value.magnification,
+                                panX: crop.panX,
+                                panY: crop.panY
+                            ).clamped()
+                        }
                     }
-                    isInteracting = true
-                    if let base = pinchStartZoom {
-                        crop = CropState(
-                            zoom: base * value.magnification,
-                            panX: crop.panX,
-                            panY: crop.panY
-                        ).clamped()
+                    .onEnded { _ in
+                        pinchStartZoom = nil
+                        isInteracting = false
                     }
-                }
-                .onEnded { _ in
-                    pinchStartZoom = nil
-                    isInteracting = false
-                }
-        )
+            )
     }
 
-    @ViewBuilder
-    private func ribbonBand(layout: FrameLayout, palette: MatPalette, scale: CGFloat) -> some View {
+    private var accessibilityDescription: String {
+        let parts = [metadata.device, metadata.lens, metadata.aperture, metadata.shutterSpeed, metadata.iso]
+            .filter { !$0.isEmpty }
+        let metaSummary = parts.isEmpty ? "No EXIF metadata" : parts.joined(separator: ", ")
+        return "Framed 3 by 4 photograph on \(mat.displayName) mat. \(metaSummary)."
+    }
+}
+
+/// Isolated Equatable Ribbon subview so cropping/panning does not re-evaluate text or vector icon layout.
+private struct RibbonBandView: View, Equatable {
+    let metadata: PhotoMetadata
+    let palette: MatPalette
+    let scale: CGFloat
+
+    var body: some View {
         let fontSize = max(7.0, 25.5 * scale)
         let iconGap = max(2.5, 9.5 * scale)
         let groupGap = max(6.0, 28.0 * scale)
@@ -232,7 +260,7 @@ struct RibbonPreviewView: View {
         iconColor: Color
     ) -> some View {
         let iconSize = icon.opticalSize(forFontSize: fontSize)
-        let capHeight = CTFontGetCapHeight(RibbonFont.ctFont(size: fontSize, semibold: semibold))
+        let capHeight = RibbonFontMetrics.capHeight(fontSize: fontSize, semibold: semibold)
         return HStack(alignment: .firstTextBaseline, spacing: iconGap) {
             RibbonIconShape(icon: icon)
                 .stroke(iconColor, style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round, lineJoin: .round))
@@ -248,13 +276,6 @@ struct RibbonPreviewView: View {
                 .foregroundStyle(textColor)
         }
         .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private var accessibilityDescription: String {
-        let parts = [metadata.device, metadata.lens, metadata.aperture, metadata.shutterSpeed, metadata.iso]
-            .filter { !$0.isEmpty }
-        let metaSummary = parts.isEmpty ? "No EXIF metadata" : parts.joined(separator: ", ")
-        return "Framed 3 by 4 photograph on \(mat.displayName) mat. \(metaSummary)."
     }
 }
 

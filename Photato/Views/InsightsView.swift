@@ -668,7 +668,7 @@ private struct PublishedPostDetailView: View {
 
     private func reachSpotlightCard(_ insights: InstagramPostInsights) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .center, spacing: 16) {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Views", systemImage: "eye")
                         .font(.caption.weight(.medium))
@@ -680,7 +680,7 @@ private struct PublishedPostDetailView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 Divider()
-                    .frame(height: 44)
+                    .frame(height: 42)
                     .opacity(0.5)
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -692,7 +692,6 @@ private struct PublishedPostDetailView: View {
                         .foregroundStyle(.primary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 12)
             }
 
             let interactionSum = max(insights.totalInteractions, insights.likes + insights.comments + insights.saved + insights.shares)

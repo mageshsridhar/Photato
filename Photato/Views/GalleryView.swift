@@ -172,6 +172,7 @@ struct GalleryView: View {
                     .font(.title2.weight(.bold))
                     .foregroundStyle(.primary)
                     .fixedSize()
+                    .padding(.horizontal, 6)
                     .accessibilityAddTraits(.isHeader)
             }
             .sharedBackgroundVisibility(.hidden)
@@ -184,6 +185,9 @@ struct GalleryView: View {
                     } label: {
                         Image(systemName: store.isSyncEnabled ? "checkmark.icloud" : "icloud")
                             .contentTransition(.symbolEffect(.replace))
+                            #if os(iOS)
+                            .padding(.horizontal, 4)
+                            #endif
                     }
                     .accessibilityLabel(store.isSyncEnabled ? "iCloud Drive Sync Connected" : "Set Up iCloud Drive Sync")
                     .accessibilityIdentifier("syncFolderButton")
@@ -496,6 +500,7 @@ struct GalleryView: View {
     @ViewBuilder
     private func postTile(post: PhotoPost, photos: [FramedPhoto]) -> some View {
         let selectionOrder = selectedEntryIDs.firstIndex(of: post.id).map { $0 + 1 }
+        let isPosted = store.isPosted(postID: post.id)
 
         let card = Button {
             if isSelecting {
@@ -509,6 +514,7 @@ struct GalleryView: View {
                     post: post,
                     photos: photos,
                     galleryStore: store.galleryStore,
+                    isPosted: isPosted,
                     reduceMotion: reduceMotion
                 )
 
@@ -565,6 +571,7 @@ struct GalleryView: View {
     @ViewBuilder
     private func singlePrintTile(_ item: FramedPhoto) -> some View {
         let selectionOrder = selectedEntryIDs.firstIndex(of: item.id).map { $0 + 1 }
+        let isPosted = store.isPosted(photoID: item.id)
 
         let button = Button {
             if isSelecting {
@@ -576,7 +583,8 @@ struct GalleryView: View {
             ZStack(alignment: .topLeading) {
                 GalleryPrintCard(
                     url: store.galleryStore.thumbnailURL(for: item),
-                    cacheKey: "\(item.id.uuidString)-\(item.updatedAt.timeIntervalSince1970)"
+                    cacheKey: "\(item.id.uuidString)-\(item.updatedAt.timeIntervalSince1970)",
+                    isPosted: isPosted
                 )
 
                 if isSelecting {
@@ -808,6 +816,7 @@ private struct GalleryPostStackCard: View {
     let post: PhotoPost
     let photos: [FramedPhoto]
     let galleryStore: GalleryStore
+    let isPosted: Bool
     let reduceMotion: Bool
 
     @State private var isHovering = false
@@ -852,7 +861,8 @@ private struct GalleryPostStackCard: View {
                 if let cover = photos.first {
                     GalleryPrintCard(
                         url: galleryStore.thumbnailURL(for: cover),
-                        cacheKey: "\(cover.id.uuidString)-\(cover.updatedAt.timeIntervalSince1970)"
+                        cacheKey: "\(cover.id.uuidString)-\(cover.updatedAt.timeIntervalSince1970)",
+                        isPosted: isPosted
                     )
                     .overlay(alignment: .topTrailing) {
                         HStack(spacing: 4) {
@@ -923,13 +933,15 @@ private struct DecorativeMiniMat: View {
 private struct GalleryPrintCard: View {
     let url: URL
     let cacheKey: String
+    let isPosted: Bool
 
     @State private var aura: PhotoAuraPalette
     @Environment(\.colorScheme) private var colorScheme
 
-    init(url: URL, cacheKey: String) {
+    init(url: URL, cacheKey: String, isPosted: Bool = false) {
         self.url = url
         self.cacheKey = cacheKey
+        self.isPosted = isPosted
         _aura = State(initialValue: ThumbnailCache.shared.aura(forKey: cacheKey) ?? .neutralWarm)
     }
 
@@ -958,6 +970,18 @@ private struct GalleryPrintCard: View {
                     RoundedRectangle(cornerRadius: 3, style: .continuous)
                         .fill(Color.white)
                         .shadow(color: .black.opacity(0.14), radius: 9, y: 4)
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if isPosted {
+                        Image(systemName: "paperplane.fill")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(5)
+                            .background(.black.opacity(0.62), in: Circle())
+                            .padding(.trailing, 8)
+                            .padding(.bottom, 22)
+                            .accessibilityLabel("Posted to Instagram")
+                    }
                 }
         }
         .task(id: cacheKey) {

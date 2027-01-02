@@ -16,6 +16,8 @@ struct EditorView: View {
     @State private var isShowingInspector = true
     @State private var isShowingFileExporter = false
     @State private var isShowingFolderExporter = false
+    @State private var isShowingInstagramSheet = false
+    @State private var instagramIncludesAllPostSlides = false
     @State private var exportDocument: ExportedJPEGDocument?
     @State private var appendPickerItems: [PhotosPickerItem] = []
     @State private var isShowingRenamePostAlert = false
@@ -89,7 +91,11 @@ struct EditorView: View {
                         store: store,
                         reduceMotion: reduceMotion,
                         onExportCurrentFile: triggerFileExport,
-                        onExportPostFolder: { isShowingFolderExporter = true }
+                        onExportPostFolder: { isShowingFolderExporter = true },
+                        onPostToInstagram: { includeAllSlides in
+                            instagramIncludesAllPostSlides = includeAllSlides
+                            isShowingInstagramSheet = true
+                        }
                     )
                     .frame(width: 304)
                     .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
@@ -202,6 +208,13 @@ struct EditorView: View {
             ExifEditorSheet(metadata: $store.metadata)
                 .presentationDetents([.fraction(0.62), .large])
                 .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $isShowingInstagramSheet) {
+            InstagramComposeSheet(store: store, includeAllPostSlides: instagramIncludesAllPostSlides)
+                #if os(iOS)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                #endif
         }
         .fileExporter(
             isPresented: $isShowingFileExporter,
@@ -472,9 +485,32 @@ struct EditorView: View {
         Menu {
             if store.isEditingPost && store.activePostItems.count > 1 {
                 Button {
+                    instagramIncludesAllPostSlides = true
+                    isShowingInstagramSheet = true
+                } label: {
+                    Label("Post Carousel (\(store.activePostItems.count)) to Instagram…", systemImage: "paperplane")
+                }
+
+                Button {
+                    instagramIncludesAllPostSlides = false
+                    isShowingInstagramSheet = true
+                } label: {
+                    Label("Post Current Photo to Instagram…", systemImage: "paperplane")
+                }
+
+                Divider()
+
+                Button {
                     Task { await store.exportActivePostToPhotosLibrary() }
                 } label: {
                     Label("Save All \(store.activePostItems.count) to Photos", systemImage: "square.stack.3d.up")
+                }
+            } else {
+                Button {
+                    instagramIncludesAllPostSlides = false
+                    isShowingInstagramSheet = true
+                } label: {
+                    Label("Post to Instagram…", systemImage: "paperplane")
                 }
 
                 Divider()
@@ -499,7 +535,7 @@ struct EditorView: View {
             }
         } label: {
             Group {
-                if store.isExporting {
+                if store.isExporting || store.isPublishingToInstagram {
                     ProgressView()
                 } else {
                     Image(systemName: "square.and.arrow.up")
@@ -512,27 +548,44 @@ struct EditorView: View {
             .glassEffect(.regular.interactive(), in: .circle)
         }
         .tint(.primary)
-        .accessibilityLabel("Export for Instagram")
+        .accessibilityLabel("Export or Post to Instagram")
         .accessibilityIdentifier("exportButton")
         #else
-        Button {
-            triggerFileExport()
+        Menu {
+            Button {
+                instagramIncludesAllPostSlides = store.isEditingPost && store.activePostItems.count > 1
+                isShowingInstagramSheet = true
+            } label: {
+                Label("Post to Instagram…", systemImage: "paperplane")
+            }
+
+            Divider()
+
+            Button {
+                triggerFileExport()
+            } label: {
+                Label("Export 1080 × 1440 JPEG…", systemImage: "square.and.arrow.up")
+            }
+            .keyboardShortcut("e", modifiers: .command)
         } label: {
             Group {
-                if store.isExporting {
+                if store.isExporting || store.isPublishingToInstagram {
                     ProgressView().controlSize(.small)
                 } else {
                     Image(systemName: "square.and.arrow.up")
                         .font(.system(size: 15, weight: .medium))
                 }
             }
+            .foregroundStyle(.primary)
             .frame(width: 38, height: 38)
             .contentShape(Circle())
             .glassEffect(.regular.interactive(), in: .circle)
         }
-        .buttonStyle(.plain)
-        .keyboardShortcut("e", modifiers: .command)
-        .accessibilityLabel("Export 1080 by 1440 JPEG")
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .tint(.primary)
+        .fixedSize()
+        .accessibilityLabel("Export or Post to Instagram")
         .accessibilityIdentifier("exportButton")
         #endif
     }
@@ -611,6 +664,7 @@ private struct ExifInspectorView: View {
     let reduceMotion: Bool
     let onExportCurrentFile: () -> Void
     let onExportPostFolder: () -> Void
+    let onPostToInstagram: (Bool) -> Void
 
     var body: some View {
         Form {
@@ -688,9 +742,29 @@ private struct ExifInspectorView: View {
                 Menu {
                     if store.isEditingPost && store.activePostItems.count > 1 {
                         Button {
+                            onPostToInstagram(true)
+                        } label: {
+                            Label("Post Carousel (\(store.activePostItems.count)) to Instagram…", systemImage: "paperplane")
+                        }
+
+                        Button {
+                            onPostToInstagram(false)
+                        } label: {
+                            Label("Post Current Photo to Instagram…", systemImage: "paperplane")
+                        }
+
+                        Divider()
+
+                        Button {
                             Task { await store.exportActivePostToPhotosLibrary() }
                         } label: {
                             Label("Save All \(store.activePostItems.count) to Photos", systemImage: "square.stack.3d.up")
+                        }
+                    } else {
+                        Button {
+                            onPostToInstagram(false)
+                        } label: {
+                            Label("Post to Instagram…", systemImage: "paperplane")
                         }
 
                         Divider()
@@ -715,7 +789,7 @@ private struct ExifInspectorView: View {
                     }
                 } label: {
                     Group {
-                        if store.isExporting {
+                        if store.isExporting || store.isPublishingToInstagram {
                             ProgressView()
                         } else {
                             Image(systemName: "square.and.arrow.up")
@@ -728,11 +802,25 @@ private struct ExifInspectorView: View {
                     .glassEffect(.regular.interactive(), in: .circle)
                 }
                 .tint(.primary)
-                .accessibilityLabel("Export for Instagram")
+                .accessibilityLabel("Export or Post to Instagram")
                 .accessibilityIdentifier("exportButton")
                 #else
-                if store.isEditingPost && store.activePostItems.count > 1 {
-                    Menu {
+                Menu {
+                    if store.isEditingPost && store.activePostItems.count > 1 {
+                        Button {
+                            onPostToInstagram(true)
+                        } label: {
+                            Label("Post Carousel (\(store.activePostItems.count)) to Instagram…", systemImage: "paperplane")
+                        }
+
+                        Button {
+                            onPostToInstagram(false)
+                        } label: {
+                            Label("Post Current Photo to Instagram…", systemImage: "paperplane")
+                        }
+
+                        Divider()
+
                         Button {
                             onExportPostFolder()
                         } label: {
@@ -744,48 +832,42 @@ private struct ExifInspectorView: View {
                         } label: {
                             Label("Export Current JPEG…", systemImage: "square.and.arrow.up")
                         }
-                    } label: {
-                        Group {
-                            if store.isExporting {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "square.and.arrow.up")
-                                    .font(.system(size: 15, weight: .medium))
-                            }
+                    } else {
+                        Button {
+                            onPostToInstagram(false)
+                        } label: {
+                            Label("Post to Instagram…", systemImage: "paperplane")
                         }
-                        .foregroundStyle(.primary)
-                        .frame(width: 38, height: 38)
-                        .contentShape(Circle())
-                        .glassEffect(.regular.interactive(), in: .circle)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .tint(.primary)
-                    .fixedSize()
-                    .accessibilityLabel("Export Post")
-                    .accessibilityIdentifier("exportButton")
-                } else {
-                    Button {
-                        onExportCurrentFile()
-                    } label: {
-                        Group {
-                            if store.isExporting {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "square.and.arrow.up")
-                                    .font(.system(size: 15, weight: .medium))
-                            }
+
+                        Divider()
+
+                        Button {
+                            onExportCurrentFile()
+                        } label: {
+                            Label("Export 1080 × 1440 JPEG…", systemImage: "square.and.arrow.up")
                         }
-                        .foregroundStyle(.primary)
-                        .frame(width: 38, height: 38)
-                        .contentShape(Circle())
-                        .glassEffect(.regular.interactive(), in: .circle)
+                        .keyboardShortcut("e", modifiers: .command)
                     }
-                    .buttonStyle(.plain)
-                    .keyboardShortcut("e", modifiers: .command)
-                    .accessibilityLabel("Export 1080 by 1440 JPEG")
-                    .accessibilityIdentifier("exportButton")
+                } label: {
+                    Group {
+                        if store.isExporting || store.isPublishingToInstagram {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 15, weight: .medium))
+                        }
+                    }
+                    .foregroundStyle(.primary)
+                    .frame(width: 38, height: 38)
+                    .contentShape(Circle())
+                    .glassEffect(.regular.interactive(), in: .circle)
                 }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .tint(.primary)
+                .fixedSize()
+                .accessibilityLabel("Export or Post to Instagram")
+                .accessibilityIdentifier("exportButton")
                 #endif
             }
         }

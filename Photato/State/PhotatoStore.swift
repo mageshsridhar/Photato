@@ -144,6 +144,15 @@ final class PhotatoStore {
         syncFolderName != nil
     }
 
+    private(set) var instagramAccount: InstagramCredentials?
+    private(set) var b2Account: BackblazeB2Credentials?
+    private(set) var isPublishingToInstagram = false
+    private(set) var publishStage: InstagramPublishStage?
+
+    var isInstagramReady: Bool {
+        instagramAccount != nil && b2Account != nil
+    }
+
     var activeItemID: UUID?
     var activePostID: UUID?
     var activePostName: String = ""
@@ -173,6 +182,9 @@ final class PhotatoStore {
     private var pendingDiskTask: Task<Void, Never>?
 
     init(galleryStore: GalleryStore? = nil) {
+        self.instagramAccount = KeychainCredentialsStore.loadInstagram()
+        self.b2Account = KeychainCredentialsStore.loadB2()
+
         if let galleryStore {
             self.galleryStore = galleryStore
             reloadGallery()
@@ -909,6 +921,122 @@ final class PhotatoStore {
             }
         }
         return result
+    }
+
+    // MARK: - Instagram Direct Publishing (graph.instagram.com + Backblaze B2 Staging)
+
+    @discardableResult
+    func verifyAndSaveInstagram(accessToken: String) async throws -> InstagramCredentials {
+        let publisher = InstagramPublisher()
+        let profile = try await publisher.fetchProfile(accessToken: accessToken)
+        let credentials = InstagramCredentials(
+            accessToken: accessToken.trimmingCharacters(in: .whitespacesAndNewlines),
+            userID: profile.userID,
+            username: profile.username,
+            refreshedAt: Date()
+        )
+        KeychainCredentialsStore.saveInstagram(credentials)
+        instagramAccount = credentials
+        return credentials
+    }
+
+    func refreshInstagramTokenIfNeeded(force: Bool = false) async throws {
+        guard var current = instagramAccount else { return }
+        guard force || current.needsRefresh else { return }
+        let publisher = InstagramPublisher()
+        let refreshed = try await publisher.refreshLongLivedToken(current.accessToken)
+        current.accessToken = refreshed.accessToken
+        current.refreshedAt = Date()
+        KeychainCredentialsStore.saveInstagram(current)
+        instagramAccount = current
+    }
+
+    func disconnectInstagram() {
+        KeychainCredentialsStore.deleteInstagram()
+        instagramAccount = nil
+    }
+
+    @discardableResult
+    func verifyAndSaveB2(keyID: String, applicationKey: String, bucketName: String?) async throws -> BackblazeB2Credentials {
+        let client = BackblazeB2Client()
+        let session = try await client.authorize(
+            keyID: keyID,
+            applicationKey: applicationKey,
+            bucketNameOverride: bucketName
+        )
+        let credentials = BackblazeB2Credentials(
+            keyID: keyID.trimmingCharacters(in: .whitespacesAndNewlines),
+            applicationKey: applicationKey.trimmingCharacters(in: .whitespacesAndNewlines),
+            bucketID: session.bucketID,
+            bucketName: session.bucketName
+        )
+        KeychainCredentialsStore.saveB2(credentials)
+        b2Account = credentials
+        return credentials
+    }
+
+    func disconnectB2() {
+        KeychainCredentialsStore.deleteB2()
+        b2Account = nil
+    }
+
+    func publishActiveToInstagram(caption: String, includeAllPostSlides: Bool) async -> Result<String, Error> {
+        guard !isPublishingToInstagram else {
+            return .failure(InstagramPublishError.invalidResponse("A publish is already in progress."))
+        }
+        guard let b2 = b2Account else {
+            return .failure(InstagramPublishError.invalidCredentials("Connect Backblaze B2 first."))
+        }
+        guard instagramAccount != nil else {
+            return .failure(InstagramPublishError.invalidCredentials("Connect your Instagram account first."))
+        }
+
+        isPublishingToInstagram = true
+        publishStage = .preparing
+        defer {
+            isPublishingToInstagram = false
+            publishStage = nil
+        }
+
+        // Best-effort silent refresh if token is older than 25 days
+        try? await refreshInstagramTokenIfNeeded(force: false)
+        guard let ig = instagramAccount else {
+            return .failure(InstagramPublishError.invalidCredentials("Instagram account disconnected."))
+        }
+
+        let jpegs: [Data]
+        if includeAllPostSlides && isEditingPost && activePostItems.count > 1 {
+            jpegs = await renderActivePostJPEGs()
+        } else if let single = await prepareExportJPEG() {
+            jpegs = [single]
+        } else {
+            jpegs = []
+        }
+
+        guard !jpegs.isEmpty else {
+            return .failure(InstagramPublishError.noPhotos)
+        }
+
+        let publisher = InstagramPublisher()
+        do {
+            let mediaID = try await publisher.publish(
+                jpegs: jpegs,
+                caption: caption,
+                instagram: ig,
+                b2: b2
+            ) { stage in
+                Task { @MainActor [weak self] in
+                    self?.publishStage = stage
+                }
+            }
+            let message = jpegs.count > 1
+                ? "Posted \(jpegs.count)-photo carousel to @\(ig.username)"
+                : "Posted to @\(ig.username)"
+            showStatus(message)
+            return .success(mediaID)
+        } catch {
+            return .failure(error)
+        }
     }
 
     // MARK: - Single & Carousel Export

@@ -17,8 +17,10 @@ struct InsightsView: View {
 
     @State private var filter: InsightsFilter = .all
     @State private var selectedPost: PublishedInstagramPost?
+    @State private var selectedScheduledPost: ScheduledInstagramPost?
     @State private var isShowingInstagramSettings = false
     @State private var pendingRemovePost: PublishedInstagramPost?
+    @State private var pendingCancelSchedule: ScheduledInstagramPost?
 
     private var filteredPosts: [PublishedInstagramPost] {
         switch filter {
@@ -60,14 +62,20 @@ struct InsightsView: View {
             (colorScheme == .dark ? Color(white: 0.055) : Color(red: 0.968, green: 0.965, blue: 0.958))
                 .ignoresSafeArea()
 
-            if store.instagramAccount == nil && store.publishedPosts.isEmpty {
+            if store.instagramAccount == nil && store.publishedPosts.isEmpty && store.upcomingScheduledPosts.isEmpty {
                 disconnectedEmptyState
-            } else if store.publishedPosts.isEmpty {
+            } else if store.publishedPosts.isEmpty && store.upcomingScheduledPosts.isEmpty {
                 connectedEmptyState
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
-                        summarySection
+                        if !store.upcomingScheduledPosts.isEmpty {
+                            scheduledQueueSection
+                        }
+
+                        if !store.publishedPosts.isEmpty {
+                            summarySection
+                        }
 
                         if let error = store.insightsError {
                             Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -88,34 +96,36 @@ struct InsightsView: View {
                             .labelsHidden()
                         }
 
-                        LazyVStack(spacing: 14) {
-                            ForEach(filteredPosts) { post in
-                                Button {
-                                    selectedPost = post
-                                } label: {
-                                    PublishedPostInsightCard(
-                                        post: post,
-                                        localPhoto: matchingLocalPhoto(for: post),
-                                        galleryStore: store.galleryStore
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                                .contextMenu {
-                                    if let permalink = post.permalink, let url = URL(string: permalink) {
-                                        Link(destination: url) {
-                                            Label("Open on Instagram", systemImage: "arrow.up.right.square")
-                                        }
-                                    }
-
-                                    Button(role: .destructive) {
-                                        pendingRemovePost = post
+                        if !filteredPosts.isEmpty {
+                            LazyVStack(spacing: 14) {
+                                ForEach(filteredPosts) { post in
+                                    Button {
+                                        selectedPost = post
                                     } label: {
-                                        Label("Remove from Insights", systemImage: "trash")
+                                        PublishedPostInsightCard(
+                                            post: post,
+                                            localPhoto: matchingLocalPhoto(for: post),
+                                            galleryStore: store.galleryStore
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .contextMenu {
+                                        if let permalink = post.permalink, let url = URL(string: permalink) {
+                                            Link(destination: url) {
+                                                Label("Open on Instagram", systemImage: "arrow.up.right.square")
+                                            }
+                                        }
+
+                                        Button(role: .destructive) {
+                                            pendingRemovePost = post
+                                        } label: {
+                                            Label("Remove from Insights", systemImage: "trash")
+                                        }
                                     }
                                 }
                             }
+                            .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: filteredPosts.map(\.id))
                         }
-                        .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: filteredPosts.map(\.id))
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 12)
@@ -182,6 +192,15 @@ struct InsightsView: View {
         .navigationDestination(isPresented: $isShowingInstagramSettings) {
             InstagramSettingsView(store: store)
         }
+        .navigationDestination(item: $selectedScheduledPost) { scheduled in
+            let current = store.scheduledPosts.first(where: { $0.id == scheduled.id }) ?? scheduled
+            ScheduledPostDetailView(
+                store: store,
+                scheduledPost: current,
+                localPhoto: matchingLocalPhoto(for: current),
+                galleryStore: store.galleryStore
+            )
+        }
         .navigationDestination(item: $selectedPost) { post in
             let current = store.publishedPosts.first(where: { $0.id == post.id }) ?? post
             PublishedPostDetailView(
@@ -216,6 +235,95 @@ struct InsightsView: View {
             }
         } message: {
             Text("This only removes the tracking card from Photato. Your live Instagram post is untouched.")
+        }
+        .confirmationDialog(
+            "Cancel Scheduled Post?",
+            isPresented: Binding(
+                get: { pendingCancelSchedule != nil },
+                set: { if !$0 { pendingCancelSchedule = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let scheduled = pendingCancelSchedule {
+                Button("Cancel Schedule", role: .destructive) {
+                    Task {
+                        try? await store.cancelScheduledPost(id: scheduled.id)
+                    }
+                    pendingCancelSchedule = nil
+                }
+                Button("Keep", role: .cancel) {
+                    pendingCancelSchedule = nil
+                }
+            }
+        } message: {
+            Text("This cancels the scheduled Instagram post and deletes its staged photos from Backblaze B2.")
+        }
+        .task {
+            if store.schedulerAccount != nil {
+                await store.refreshScheduledPosts()
+            }
+        }
+    }
+
+    private var scheduledQueueSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Scheduled", systemImage: "calendar.badge.clock")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                Text("\(store.upcomingScheduledPosts.count)")
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.primary.opacity(0.07), in: Capsule())
+
+                Spacer()
+
+                if store.isSyncingSchedules {
+                    ProgressView().controlSize(.small)
+                }
+            }
+
+            LazyVStack(spacing: 10) {
+                ForEach(store.upcomingScheduledPosts) { item in
+                    Button {
+                        selectedScheduledPost = item
+                    } label: {
+                        ScheduledPostQueueCard(
+                            post: item,
+                            localPhoto: matchingLocalPhoto(for: item),
+                            galleryStore: store.galleryStore
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button {
+                            selectedScheduledPost = item
+                        } label: {
+                            Label("Edit Schedule", systemImage: "pencil")
+                        }
+
+                        Button {
+                            Task {
+                                _ = try? await store.publishScheduledPostNow(id: item.id)
+                            }
+                        } label: {
+                            Label("Publish Now", systemImage: "paperplane")
+                        }
+
+                        Divider()
+
+                        Button(role: .destructive) {
+                            pendingCancelSchedule = item
+                        } label: {
+                            Label("Cancel Scheduled Post", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+            .animation(PhotatoMotion.spring(reduceMotion: reduceMotion), value: store.upcomingScheduledPosts.map(\.id))
         }
     }
 
@@ -328,12 +436,20 @@ struct InsightsView: View {
     }
 
     private func matchingLocalPhoto(for post: PublishedInstagramPost) -> FramedPhoto? {
-        for photoID in post.sourcePhotoIDs {
+        matchingLocalPhoto(sourcePhotoIDs: post.sourcePhotoIDs, sourcePostID: post.sourcePostID)
+    }
+
+    private func matchingLocalPhoto(for scheduled: ScheduledInstagramPost) -> FramedPhoto? {
+        matchingLocalPhoto(sourcePhotoIDs: scheduled.sourcePhotoIDs, sourcePostID: scheduled.sourcePostID)
+    }
+
+    private func matchingLocalPhoto(sourcePhotoIDs: [UUID], sourcePostID: UUID?) -> FramedPhoto? {
+        for photoID in sourcePhotoIDs {
             if let item = store.items.first(where: { $0.id == photoID }) {
                 return item
             }
         }
-        if let postID = post.sourcePostID,
+        if let postID = sourcePostID,
            let group = store.posts.first(where: { $0.id == postID }),
            let firstID = group.photoIDs.first,
            let item = store.items.first(where: { $0.id == firstID }) {
@@ -979,6 +1095,354 @@ private struct CommentRowView: View {
                     .font(.subheadline)
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+private struct ScheduledPostQueueCard: View {
+    let post: ScheduledInstagramPost
+    let localPhoto: FramedPhoto?
+    let galleryStore: GalleryStore
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var statusColor: Color {
+        switch post.status {
+        case .scheduled: .orange
+        case .publishing: .blue
+        case .published: .green
+        case .failed: .red
+        }
+    }
+
+    private var statusTitle: String {
+        switch post.status {
+        case .scheduled: "Scheduled"
+        case .publishing: "Publishing…"
+        case .published: "Published"
+        case .failed: "Failed"
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Group {
+                if let localPhoto {
+                    ThumbnailImageView(
+                        url: galleryStore.thumbnailURL(for: localPhoto),
+                        cacheKey: "\(localPhoto.id.uuidString)-\(localPhoto.updatedAt.timeIntervalSince1970)"
+                    )
+                } else {
+                    ZStack {
+                        Rectangle().fill(.quaternary)
+                        Image(systemName: "photo")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(width: 54, height: 72)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(statusColor)
+                            .frame(width: 6, height: 6)
+                        Text(statusTitle)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(statusColor)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(statusColor.opacity(0.12), in: Capsule())
+
+                    Text(post.formatLabel)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.primary.opacity(0.08), in: Capsule())
+
+                    Spacer()
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+
+                Label(
+                    post.scheduledAt.formatted(date: .abbreviated, time: .shortened),
+                    systemImage: "clock"
+                )
+                .font(.footnote.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.primary)
+
+                if let error = post.lastError, post.status == .failed {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .lineLimit(2)
+                } else {
+                    Text(post.caption.isEmpty ? "No caption" : post.caption)
+                        .font(.caption)
+                        .foregroundStyle(post.caption.isEmpty ? .tertiary : .secondary)
+                        .lineLimit(2)
+                }
+            }
+        }
+        .padding(14)
+        .background(
+            colorScheme == .dark ? Color(white: 0.11) : Color.white,
+            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(
+                    post.status == .failed
+                        ? Color.red.opacity(0.35)
+                        : Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06),
+                    lineWidth: 1
+                )
+        }
+    }
+}
+
+private struct ScheduledPostDetailView: View {
+    @Bindable var store: PhotatoStore
+    let scheduledPost: ScheduledInstagramPost
+    let localPhoto: FramedPhoto?
+    let galleryStore: GalleryStore
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var scheduledDate: Date
+    @State private var caption: String
+    @State private var isSaving = false
+    @State private var isPublishingNow = false
+    @State private var isCancelling = false
+    @State private var isConfirmingCancel = false
+    @State private var actionError: String?
+
+    init(
+        store: PhotatoStore,
+        scheduledPost: ScheduledInstagramPost,
+        localPhoto: FramedPhoto?,
+        galleryStore: GalleryStore
+    ) {
+        self.store = store
+        self.scheduledPost = scheduledPost
+        self.localPhoto = localPhoto
+        self.galleryStore = galleryStore
+        _scheduledDate = State(initialValue: scheduledPost.scheduledAt)
+        _caption = State(initialValue: scheduledPost.caption)
+    }
+
+    private var isBusy: Bool {
+        isSaving || isPublishingNow || isCancelling
+    }
+
+    private var hasChanges: Bool {
+        abs(scheduledDate.timeIntervalSince(scheduledPost.scheduledAt)) > 30
+            || caption.trimmingCharacters(in: .whitespacesAndNewlines) != scheduledPost.caption.trimmingCharacters(in: .whitespacesAndNewlines)
+            || scheduledPost.status == .failed
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                HStack(spacing: 14) {
+                    Group {
+                        if let localPhoto {
+                            ThumbnailImageView(
+                                url: galleryStore.thumbnailURL(for: localPhoto),
+                                cacheKey: "\(localPhoto.id.uuidString)-\(localPhoto.updatedAt.timeIntervalSince1970)"
+                            )
+                        } else {
+                            ZStack {
+                                Rectangle().fill(.quaternary)
+                                Image(systemName: "photo")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .frame(width: 56, height: 75)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("@\(scheduledPost.username)")
+                            .font(.subheadline.weight(.semibold))
+                        Text("\(scheduledPost.formatLabel) · \(scheduledPost.stagedFiles.count) \(scheduledPost.stagedFiles.count == 1 ? "photo" : "photos") staged")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(scheduledPost.status == .failed ? "Failed to publish" : "Scheduled via Cloudflare Worker")
+                            .font(.caption)
+                            .foregroundStyle(scheduledPost.status == .failed ? .red : .orange)
+                    }
+                }
+                .padding(.vertical, 4)
+
+                if let err = scheduledPost.lastError, scheduledPost.status == .failed {
+                    Label(err, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+
+            Section("Schedule") {
+                DatePicker(
+                    "Publish Date",
+                    selection: $scheduledDate,
+                    in: Date().addingTimeInterval(60)...,
+                    displayedComponents: [.date, .hourAndMinute]
+                )
+                .disabled(isBusy)
+            }
+
+            Section {
+                TextEditor(text: $caption)
+                    .frame(minHeight: 110)
+                    .disabled(isBusy)
+                    .accessibilityLabel("Instagram Caption")
+            } header: {
+                HStack {
+                    Text("Caption")
+                    Spacer()
+                    Text("\(caption.count) / 2200")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(caption.count > 2200 ? .red : .secondary)
+                }
+            }
+
+            if let actionError {
+                Section {
+                    Label(actionError, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+
+            Section {
+                Button {
+                    saveChanges()
+                } label: {
+                    HStack {
+                        Spacer()
+                        if isSaving {
+                            ProgressView().controlSize(.small)
+                            Text("Saving…")
+                        } else {
+                            Text(scheduledPost.status == .failed ? "Reschedule & Retry" : "Save Changes")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        Spacer()
+                    }
+                }
+                .disabled(isBusy || !hasChanges || caption.count > 2200)
+
+                Button {
+                    publishNow()
+                } label: {
+                    HStack {
+                        Spacer()
+                        if isPublishingNow {
+                            ProgressView().controlSize(.small)
+                            Text("Publishing Now…")
+                        } else {
+                            Image(systemName: "paperplane.fill")
+                            Text("Publish Now")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        Spacer()
+                    }
+                }
+                .disabled(isBusy)
+            }
+
+            Section {
+                Button(role: .destructive) {
+                    isConfirmingCancel = true
+                } label: {
+                    HStack {
+                        Spacer()
+                        if isCancelling {
+                            ProgressView().controlSize(.small)
+                            Text("Cancelling…")
+                        } else {
+                            Label("Cancel Scheduled Post", systemImage: "trash")
+                        }
+                        Spacer()
+                    }
+                }
+                .disabled(isBusy)
+            } footer: {
+                Text("Cancelling removes the job from your Cloudflare Worker and deletes its staged JPEGs from Backblaze B2.")
+            }
+        }
+        #if os(macOS)
+        .formStyle(.grouped)
+        #endif
+        .navigationTitle("Scheduled Post")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .confirmationDialog(
+            "Cancel Scheduled Post?",
+            isPresented: $isConfirmingCancel,
+            titleVisibility: .visible
+        ) {
+            Button("Cancel Schedule", role: .destructive) {
+                cancelSchedule()
+            }
+            Button("Keep", role: .cancel) {}
+        } message: {
+            Text("This cancels the scheduled Instagram post and deletes its staged photos from Backblaze B2.")
+        }
+    }
+
+    private func saveChanges() {
+        isSaving = true
+        actionError = nil
+        let targetDate = scheduledDate
+        let targetCaption = caption
+        Task {
+            defer { isSaving = false }
+            do {
+                _ = try await store.updateScheduledPost(
+                    id: scheduledPost.id,
+                    scheduledAt: targetDate,
+                    caption: targetCaption
+                )
+                dismiss()
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
+    }
+
+    private func publishNow() {
+        isPublishingNow = true
+        actionError = nil
+        Task {
+            defer { isPublishingNow = false }
+            do {
+                _ = try await store.publishScheduledPostNow(id: scheduledPost.id)
+                dismiss()
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
+    }
+
+    private func cancelSchedule() {
+        isCancelling = true
+        actionError = nil
+        Task {
+            defer { isCancelling = false }
+            do {
+                try await store.cancelScheduledPost(id: scheduledPost.id)
+                dismiss()
+            } catch {
+                actionError = error.localizedDescription
             }
         }
     }

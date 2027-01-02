@@ -309,8 +309,15 @@ struct GalleryView: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active && store.isSyncEnabled {
-                Task { await store.syncNow() }
+            if phase == .active {
+                Task {
+                    if store.isSyncEnabled {
+                        await store.syncNow()
+                    }
+                    if store.schedulerAccount != nil {
+                        await store.refreshScheduledPosts()
+                    }
+                }
             }
         }
         .navigationDestination(isPresented: $isShowingSyncSheet) {
@@ -497,6 +504,7 @@ struct GalleryView: View {
     private func postTile(post: PhotoPost, photos: [FramedPhoto]) -> some View {
         let selectionOrder = selectedEntryIDs.firstIndex(of: post.id).map { $0 + 1 }
         let isPosted = store.isPosted(postID: post.id)
+        let scheduledAt = store.scheduledDate(forPostID: post.id)
 
         let card = Button {
             if isSelecting {
@@ -511,6 +519,7 @@ struct GalleryView: View {
                     photos: photos,
                     galleryStore: store.galleryStore,
                     isPosted: isPosted,
+                    scheduledAt: scheduledAt,
                     reduceMotion: reduceMotion
                 )
 
@@ -579,6 +588,7 @@ struct GalleryView: View {
     private func singlePrintTile(_ item: FramedPhoto) -> some View {
         let selectionOrder = selectedEntryIDs.firstIndex(of: item.id).map { $0 + 1 }
         let isPosted = store.isPosted(photoID: item.id)
+        let scheduledAt = store.scheduledDate(forPhotoID: item.id)
 
         let button = Button {
             if isSelecting {
@@ -591,7 +601,8 @@ struct GalleryView: View {
                 GalleryPrintCard(
                     url: store.galleryStore.thumbnailURL(for: item),
                     cacheKey: "\(item.id.uuidString)-\(item.updatedAt.timeIntervalSince1970)",
-                    isPosted: isPosted
+                    isPosted: isPosted,
+                    scheduledAt: scheduledAt
                 )
 
                 if isSelecting {
@@ -835,6 +846,7 @@ private struct GalleryPostStackCard: View {
     let photos: [FramedPhoto]
     let galleryStore: GalleryStore
     let isPosted: Bool
+    let scheduledAt: Date?
     let reduceMotion: Bool
 
     @State private var isHovering = false
@@ -880,7 +892,8 @@ private struct GalleryPostStackCard: View {
                     GalleryPrintCard(
                         url: galleryStore.thumbnailURL(for: cover),
                         cacheKey: "\(cover.id.uuidString)-\(cover.updatedAt.timeIntervalSince1970)",
-                        isPosted: isPosted
+                        isPosted: isPosted,
+                        scheduledAt: scheduledAt
                     )
                     .overlay(alignment: .topTrailing) {
                         HStack(spacing: 4) {
@@ -952,15 +965,24 @@ private struct GalleryPrintCard: View {
     let url: URL
     let cacheKey: String
     let isPosted: Bool
+    let scheduledAt: Date?
 
     @State private var aura: PhotoAuraPalette
     @Environment(\.colorScheme) private var colorScheme
 
-    init(url: URL, cacheKey: String, isPosted: Bool = false) {
+    init(url: URL, cacheKey: String, isPosted: Bool = false, scheduledAt: Date? = nil) {
         self.url = url
         self.cacheKey = cacheKey
         self.isPosted = isPosted
+        self.scheduledAt = scheduledAt
         _aura = State(initialValue: ThumbnailCache.shared.aura(forKey: cacheKey) ?? .neutralWarm)
+    }
+
+    private func compactScheduleLabel(for date: Date) -> String {
+        if Calendar.current.isDateInToday(date) {
+            return date.formatted(date: .omitted, time: .shortened)
+        }
+        return date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
     }
 
     var body: some View {
@@ -990,7 +1012,27 @@ private struct GalleryPrintCard: View {
                         .shadow(color: .black.opacity(0.14), radius: 9, y: 4)
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if isPosted {
+                    if let scheduledAt {
+                        HStack(spacing: 3.5) {
+                            Image(systemName: "clock.fill")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.orange)
+                            Text(compactScheduleLabel(for: scheduledAt))
+                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3.5)
+                        .background(.black.opacity(0.72), in: Capsule())
+                        .overlay {
+                            Capsule()
+                                .strokeBorder(.white.opacity(0.18), lineWidth: 0.75)
+                        }
+                        .padding(.trailing, 8)
+                        .padding(.bottom, 22)
+                        .accessibilityLabel("Scheduled for \(scheduledAt.formatted(date: .abbreviated, time: .shortened))")
+                    } else if isPosted {
                         HStack(spacing: 3) {
                             Image(systemName: "checkmark")
                                 .font(.system(size: 9, weight: .bold))

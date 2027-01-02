@@ -146,17 +146,40 @@ final class PhotatoStore {
 
     private(set) var instagramAccount: InstagramCredentials?
     private(set) var b2Account: BackblazeB2Credentials?
+    private(set) var schedulerAccount: SchedulerCredentials?
     private(set) var isPublishingToInstagram = false
     private(set) var publishStage: InstagramPublishStage?
+    private(set) var isSchedulingPost = false
+    private(set) var schedulerStage: SchedulerStage?
 
     private(set) var publishedPosts: [PublishedInstagramPost] = []
+    private(set) var scheduledPosts: [ScheduledInstagramPost] = []
     private(set) var postedPhotoIDs: Set<UUID> = []
     private(set) var postedPostIDs: Set<UUID> = []
+    private(set) var scheduledPhotoDates: [UUID: Date] = [:]
+    private(set) var scheduledPostDates: [UUID: Date] = [:]
     private(set) var isRefreshingInsights = false
+    private(set) var isSyncingSchedules = false
     var insightsError: String?
 
     var isInstagramReady: Bool {
         instagramAccount != nil && b2Account != nil
+    }
+
+    var isSchedulerReady: Bool {
+        isInstagramReady && schedulerAccount != nil
+    }
+
+    var upcomingScheduledPosts: [ScheduledInstagramPost] {
+        scheduledPosts.filter(\.isActiveQueueItem)
+    }
+
+    func scheduledDate(forPhotoID id: UUID) -> Date? {
+        scheduledPhotoDates[id]
+    }
+
+    func scheduledDate(forPostID id: UUID) -> Date? {
+        scheduledPostDates[id]
     }
 
     func isPosted(photoID: UUID) -> Bool {
@@ -230,6 +253,7 @@ final class PhotatoStore {
     init(galleryStore: GalleryStore? = nil) {
         self.instagramAccount = KeychainCredentialsStore.loadInstagram()
         self.b2Account = KeychainCredentialsStore.loadB2()
+        self.schedulerAccount = KeychainCredentialsStore.loadScheduler()
 
         if let galleryStore {
             self.galleryStore = galleryStore
@@ -318,8 +342,10 @@ final class PhotatoStore {
     func reloadGallery() {
         let catalog = (try? galleryStore.loadCatalog()) ?? GalleryCatalog()
         let published = (try? galleryStore.loadPublishedPosts()) ?? []
+        let scheduled = (try? galleryStore.loadScheduledPosts()) ?? []
         applyCatalog(catalog)
         applyPublishedPosts(published)
+        applyScheduledPosts(scheduled)
     }
 
     private func applyCatalog(_ catalog: GalleryCatalog) {
@@ -339,6 +365,30 @@ final class PhotatoStore {
         postedPostIDs = Set(publishedPosts.compactMap(\.sourcePostID))
     }
 
+    private func applyScheduledPosts(_ records: [ScheduledInstagramPost]) {
+        scheduledPosts = records.sorted { $0.scheduledAt < $1.scheduledAt }
+        var photoMap: [UUID: Date] = [:]
+        var postMap: [UUID: Date] = [:]
+        for record in scheduledPosts where record.isActiveQueueItem {
+            if let postID = record.sourcePostID {
+                if let existing = postMap[postID] {
+                    postMap[postID] = min(existing, record.scheduledAt)
+                } else {
+                    postMap[postID] = record.scheduledAt
+                }
+            }
+            for photoID in record.sourcePhotoIDs {
+                if let existing = photoMap[photoID] {
+                    photoMap[photoID] = min(existing, record.scheduledAt)
+                } else {
+                    photoMap[photoID] = record.scheduledAt
+                }
+            }
+        }
+        scheduledPhotoDates = photoMap
+        scheduledPostDates = postMap
+    }
+
     // MARK: - iCloud Drive Folder Sync
 
     func connectSyncFolder(url: URL) async {
@@ -354,17 +404,19 @@ final class PhotatoStore {
             let localStore = GalleryStore(rootURL: GalleryStore.defaultRootURL())
             let cloudStore = GalleryStore(rootURL: activeURL)
 
-            let (mergedCount, catalog, published) = try await Task.detached(priority: .userInitiated) {
+            let (mergedCount, catalog, published, scheduled) = try await Task.detached(priority: .userInitiated) {
                 let merged = try cloudStore.mergeFrom(source: localStore)
                 let loaded = try cloudStore.loadCatalog()
                 let loadedPublished = (try? cloudStore.loadPublishedPosts()) ?? []
-                return (merged, loaded, loadedPublished)
+                let loadedScheduled = (try? cloudStore.loadScheduledPosts()) ?? []
+                return (merged, loaded, loadedPublished, loadedScheduled)
             }.value
 
             galleryStore = cloudStore
             syncFolderName = syncManager.folderName
             applyCatalog(catalog)
             applyPublishedPosts(published)
+            applyScheduledPosts(scheduled)
             lastSyncedAt = Date()
             startWatchingSyncFolder()
 
@@ -391,13 +443,15 @@ final class PhotatoStore {
         let localStore = GalleryStore(rootURL: GalleryStore.defaultRootURL())
         galleryStore = localStore
 
-        let (catalog, published) = await Task.detached(priority: .userInitiated) {
+        let (catalog, published, scheduled) = await Task.detached(priority: .userInitiated) {
             let loaded = (try? localStore.loadCatalog()) ?? GalleryCatalog()
             let loadedPublished = (try? localStore.loadPublishedPosts()) ?? []
-            return (loaded, loadedPublished)
+            let loadedScheduled = (try? localStore.loadScheduledPosts()) ?? []
+            return (loaded, loadedPublished, loadedScheduled)
         }.value
         applyCatalog(catalog)
         applyPublishedPosts(published)
+        applyScheduledPosts(scheduled)
         showStatus("Switched back to local gallery")
     }
 
@@ -408,10 +462,11 @@ final class PhotatoStore {
         defer { isSyncing = false }
 
         let storeRef = galleryStore
-        let (catalog, published) = await Task.detached(priority: .utility) {
+        let (catalog, published, scheduled) = await Task.detached(priority: .utility) {
             let loaded = (try? storeRef.loadCatalog()) ?? GalleryCatalog()
             let loadedPublished = (try? storeRef.loadPublishedPosts()) ?? []
-            return (loaded, loadedPublished)
+            let loadedScheduled = (try? storeRef.loadScheduledPosts()) ?? []
+            return (loaded, loadedPublished, loadedScheduled)
         }.value
 
         if catalog.items != items || catalog.posts != posts {
@@ -419,6 +474,9 @@ final class PhotatoStore {
         }
         if published != publishedPosts {
             applyPublishedPosts(published)
+        }
+        if scheduled != scheduledPosts {
+            applyScheduledPosts(scheduled)
         }
         if isSyncEnabled {
             lastSyncedAt = Date()
@@ -1048,6 +1106,267 @@ final class PhotatoStore {
         b2Account = nil
     }
 
+    // MARK: - Cloudflare Worker Cloud Scheduler
+
+    @discardableResult
+    func verifyAndSaveScheduler(workerURL: String, apiKey: String) async throws -> SchedulerHealthStatus {
+        let credentials = SchedulerCredentials(workerURL: workerURL, apiKey: apiKey)
+        let client = CloudflareSchedulerClient()
+        let health = try await client.verifyHealth(credentials: credentials)
+        guard health.ok else {
+            throw SchedulerError.serverError("Worker health check returned not ok.")
+        }
+        KeychainCredentialsStore.saveScheduler(credentials)
+        schedulerAccount = credentials
+        await refreshScheduledPosts()
+        return health
+    }
+
+    func disconnectScheduler() {
+        KeychainCredentialsStore.deleteScheduler()
+        schedulerAccount = nil
+    }
+
+    func scheduleActivePost(
+        scheduledAt: Date,
+        caption: String,
+        includeAllPostSlides: Bool
+    ) async -> Result<ScheduledInstagramPost, Error> {
+        guard !isSchedulingPost && !isPublishingToInstagram else {
+            return .failure(SchedulerError.invalidResponse("Another publish or schedule operation is in progress."))
+        }
+        guard let b2 = b2Account else {
+            return .failure(InstagramPublishError.invalidCredentials("Connect Backblaze B2 first."))
+        }
+        guard let ig = instagramAccount else {
+            return .failure(InstagramPublishError.invalidCredentials("Connect your Instagram account first."))
+        }
+        guard let scheduler = schedulerAccount else {
+            return .failure(SchedulerError.invalidConfiguration("Connect your Cloudflare Worker scheduler in Settings first."))
+        }
+
+        isSchedulingPost = true
+        schedulerStage = .preparing
+        defer {
+            isSchedulingPost = false
+            schedulerStage = nil
+        }
+
+        let jpegs: [Data]
+        let sourcePostID: UUID?
+        let sourcePhotoIDs: [UUID]
+        if includeAllPostSlides && isEditingPost && activePostItems.count > 1 {
+            jpegs = await renderActivePostJPEGs()
+            sourcePostID = activePostID
+            sourcePhotoIDs = activePostPhotoIDs
+        } else if let single = await prepareExportJPEG() {
+            jpegs = [single]
+            sourcePostID = nil
+            sourcePhotoIDs = activeItemID.map { [$0] } ?? []
+        } else {
+            jpegs = []
+            sourcePostID = nil
+            sourcePhotoIDs = []
+        }
+
+        guard !jpegs.isEmpty else {
+            return .failure(InstagramPublishError.noPhotos)
+        }
+
+        let client = CloudflareSchedulerClient()
+        do {
+            let record = try await client.schedulePost(
+                jpegs: jpegs,
+                scheduledAt: scheduledAt,
+                caption: caption,
+                username: ig.username,
+                sourcePostID: sourcePostID,
+                sourcePhotoIDs: sourcePhotoIDs,
+                b2: b2,
+                scheduler: scheduler
+            ) { stage in
+                Task { @MainActor [weak self] in
+                    self?.schedulerStage = stage
+                }
+            }
+
+            var updated = scheduledPosts.filter { $0.id != record.id }
+            updated.append(record)
+            applyScheduledPosts(updated)
+
+            let storeRef = galleryStore
+            enqueueDiskWrite {
+                try? storeRef.saveScheduledPost(record)
+            }
+
+            showStatus("Scheduled for \(record.scheduledAt.formatted(date: .abbreviated, time: .shortened))")
+            return .success(record)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// Reconciles remote Cloudflare Worker schedules with local iCloud Drive state,
+    /// promoting any newly-published posts into `publishedPosts` + setting `isPostedToInstagram`.
+    func refreshScheduledPosts() async {
+        guard let scheduler = schedulerAccount, !isSyncingSchedules else { return }
+        isSyncingSchedules = true
+        defer { isSyncingSchedules = false }
+
+        let client = CloudflareSchedulerClient()
+        guard let remote = try? await client.listSchedules(credentials: scheduler) else { return }
+
+        var activeQueue: [ScheduledInstagramPost] = []
+        var promoted: [PublishedInstagramPost] = []
+        var idsToDeleteFromLocalScheduled: [String] = []
+        var promotedPostIDs: [UUID] = []
+        var promotedSinglePhotoIDs: [UUID] = []
+
+        for item in remote {
+            if item.status == .published, let mediaID = item.publishedMediaID, !mediaID.isEmpty {
+                idsToDeleteFromLocalScheduled.append(item.id)
+                if !publishedPosts.contains(where: { $0.id == mediaID }) {
+                    let published = PublishedInstagramPost(
+                        id: mediaID,
+                        username: item.username,
+                        caption: item.caption,
+                        mediaType: item.mediaType,
+                        permalink: item.permalink,
+                        remoteImageURL: item.remoteImageURL,
+                        publishedAt: item.publishedAt ?? item.scheduledAt,
+                        publishedFromPhotato: true,
+                        sourcePostID: item.sourcePostID,
+                        sourcePhotoIDs: item.sourcePhotoIDs,
+                        insights: nil
+                    )
+                    promoted.append(published)
+                }
+                if let postID = item.sourcePostID {
+                    promotedPostIDs.append(postID)
+                } else if let photoID = item.sourcePhotoIDs.first {
+                    promotedSinglePhotoIDs.append(photoID)
+                }
+            } else {
+                activeQueue.append(item)
+            }
+        }
+
+        // Remove any local scheduled records that were deleted/cancelled on another device
+        let remoteIDs = Set(remote.map(\.id))
+        for local in scheduledPosts where !remoteIDs.contains(local.id) {
+            idsToDeleteFromLocalScheduled.append(local.id)
+        }
+
+        applyScheduledPosts(activeQueue)
+
+        if !promoted.isEmpty {
+            var mergedPublished = publishedPosts
+            for rec in promoted {
+                mergedPublished.removeAll { $0.id == rec.id }
+                mergedPublished.insert(rec, at: 0)
+            }
+            applyPublishedPosts(mergedPublished)
+        }
+
+        var modifiedCatalog = false
+        for postID in promotedPostIDs {
+            if let idx = posts.firstIndex(where: { $0.id == postID }), posts[idx].isPostedToInstagram != true {
+                posts[idx].isPostedToInstagram = true
+                modifiedCatalog = true
+            }
+        }
+        var updatedSingleSnapshots: [FramedPhoto] = []
+        for photoID in promotedSinglePhotoIDs {
+            if let idx = items.firstIndex(where: { $0.id == photoID }), items[idx].isPostedToInstagram != true {
+                items[idx].isPostedToInstagram = true
+                updatedSingleSnapshots.append(items[idx])
+                modifiedCatalog = true
+            }
+        }
+        if modifiedCatalog {
+            rebuildGalleryEntries()
+        }
+
+        let storeRef = galleryStore
+        let toSaveScheduled = activeQueue
+        let toSavePublished = promoted
+        let toDeleteScheduled = idsToDeleteFromLocalScheduled
+        let toMarkPosts = promotedPostIDs
+        let toUpdatePhotos = updatedSingleSnapshots
+        enqueueDiskWrite {
+            for s in toSaveScheduled {
+                try? storeRef.saveScheduledPost(s)
+            }
+            for id in toDeleteScheduled {
+                try? storeRef.deleteScheduledPost(id: id)
+            }
+            for p in toSavePublished {
+                try? storeRef.savePublishedPost(p)
+            }
+            for postID in toMarkPosts {
+                _ = try? storeRef.setPostPosted(id: postID, isPosted: true)
+            }
+            for photo in toUpdatePhotos {
+                _ = try? storeRef.update(item: photo, thumbnailData: nil)
+            }
+        }
+    }
+
+    @discardableResult
+    func updateScheduledPost(id: String, scheduledAt: Date, caption: String) async throws -> ScheduledInstagramPost {
+        guard let scheduler = schedulerAccount else {
+            throw SchedulerError.invalidConfiguration("Connect your Cloudflare Worker scheduler first.")
+        }
+        let client = CloudflareSchedulerClient()
+        let updated = try await client.updateSchedule(
+            id: id,
+            scheduledAt: scheduledAt,
+            caption: caption,
+            credentials: scheduler
+        )
+        var list = scheduledPosts.filter { $0.id != updated.id }
+        list.append(updated)
+        applyScheduledPosts(list)
+
+        let storeRef = galleryStore
+        enqueueDiskWrite {
+            try? storeRef.saveScheduledPost(updated)
+        }
+        showStatus("Updated schedule to \(updated.scheduledAt.formatted(date: .abbreviated, time: .shortened))")
+        return updated
+    }
+
+    @discardableResult
+    func publishScheduledPostNow(id: String) async throws -> ScheduledInstagramPost {
+        guard let scheduler = schedulerAccount else {
+            throw SchedulerError.invalidConfiguration("Connect your Cloudflare Worker scheduler first.")
+        }
+        let client = CloudflareSchedulerClient()
+        let result = try await client.publishNow(id: id, credentials: scheduler)
+        await refreshScheduledPosts()
+        if result.status == .published {
+            showStatus("Published to @\(result.username)")
+        }
+        return result
+    }
+
+    func cancelScheduledPost(id: String) async throws {
+        guard let scheduler = schedulerAccount else {
+            throw SchedulerError.invalidConfiguration("Connect your Cloudflare Worker scheduler first.")
+        }
+        let client = CloudflareSchedulerClient()
+        try await client.cancelSchedule(id: id, credentials: scheduler)
+
+        let remaining = scheduledPosts.filter { $0.id != id }
+        applyScheduledPosts(remaining)
+
+        let storeRef = galleryStore
+        enqueueDiskWrite {
+            try? storeRef.deleteScheduledPost(id: id)
+        }
+        showStatus("Cancelled scheduled post")
+    }
+
     func publishActiveToInstagram(caption: String, includeAllPostSlides: Bool) async -> Result<String, Error> {
         guard !isPublishingToInstagram else {
             return .failure(InstagramPublishError.invalidResponse("A publish is already in progress."))
@@ -1169,6 +1488,7 @@ final class PhotatoStore {
         insightsError = nil
         defer { isRefreshingInsights = false }
 
+        await refreshScheduledPosts()
         try? await refreshInstagramTokenIfNeeded(force: false)
         guard let ig = instagramAccount else { return }
 

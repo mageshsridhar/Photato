@@ -8,6 +8,7 @@ nonisolated enum KeychainCredentialsStore {
     private static let service = "com.mageshsridhar.photato.credentials"
     private static let instagramAccount = "instagram-account-v1"
     private static let b2Account = "backblaze-b2-v1"
+    private static let schedulerAccount = "cloudflare-scheduler-v1"
 
     static func loadInstagram() -> InstagramCredentials? {
         load(account: instagramAccount, as: InstagramCredentials.self)
@@ -31,6 +32,18 @@ nonisolated enum KeychainCredentialsStore {
 
     static func deleteB2() {
         delete(account: b2Account)
+    }
+
+    static func loadScheduler() -> SchedulerCredentials? {
+        load(account: schedulerAccount, as: SchedulerCredentials.self)
+    }
+
+    static func saveScheduler(_ credentials: SchedulerCredentials) {
+        save(credentials, account: schedulerAccount)
+    }
+
+    static func deleteScheduler() {
+        delete(account: schedulerAccount)
     }
 
     private static func load<T: Decodable>(account: String, as type: T.Type) -> T? {

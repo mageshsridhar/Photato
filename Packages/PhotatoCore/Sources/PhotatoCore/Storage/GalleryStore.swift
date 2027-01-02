@@ -30,6 +30,7 @@ public struct GalleryStore: Sendable {
     private var originalsDirectory: URL { rootURL.appendingPathComponent("originals", isDirectory: true) }
     private var thumbnailsDirectory: URL { rootURL.appendingPathComponent("thumbnails", isDirectory: true) }
     private var publishedDirectory: URL { rootURL.appendingPathComponent("published", isDirectory: true) }
+    private var scheduledDirectory: URL { rootURL.appendingPathComponent("scheduled", isDirectory: true) }
 
     public func originalURL(for item: FramedPhoto) -> URL {
         originalsDirectory.appendingPathComponent(item.originalFilename)
@@ -51,6 +52,12 @@ public struct GalleryStore: Sendable {
         let safe = id.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
         let name = safe.isEmpty ? UUID().uuidString : safe
         return publishedDirectory.appendingPathComponent("\(name).json")
+    }
+
+    private func scheduledFileURL(id: String) -> URL {
+        let safe = id.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
+        let name = safe.isEmpty ? UUID().uuidString : safe
+        return scheduledDirectory.appendingPathComponent("\(name).json")
     }
 
     // MARK: - Loading & Migration
@@ -284,6 +291,22 @@ public struct GalleryStore: Sendable {
         Self.coordinatedRemove(at: publishedFileURL(id: id))
     }
 
+    // MARK: - Scheduled Instagram Posts
+
+    public func loadScheduledPosts() throws -> [ScheduledInstagramPost] {
+        loadDirectoryJSONs(in: scheduledDirectory, as: ScheduledInstagramPost.self)
+            .sorted { $0.scheduledAt < $1.scheduledAt }
+    }
+
+    public func saveScheduledPost(_ post: ScheduledInstagramPost) throws {
+        try ensureDirectories()
+        try writeJSON(post, to: scheduledFileURL(id: post.id))
+    }
+
+    public func deleteScheduledPost(id: String) throws {
+        Self.coordinatedRemove(at: scheduledFileURL(id: id))
+    }
+
     // MARK: - Lossless Local -> Sync Folder Merge
 
     /// Copies items, posts, originals, and thumbnails from `source` that do not yet exist in this store.
@@ -327,6 +350,12 @@ public struct GalleryStore: Sendable {
         let destPublishedIDs = Set(((try? loadPublishedPosts()) ?? []).map(\.id))
         for published in sourcePublished where !destPublishedIDs.contains(published.id) {
             try writeJSON(published, to: publishedFileURL(id: published.id))
+        }
+
+        let sourceScheduled = (try? source.loadScheduledPosts()) ?? []
+        let destScheduledIDs = Set(((try? loadScheduledPosts()) ?? []).map(\.id))
+        for scheduled in sourceScheduled where !destScheduledIDs.contains(scheduled.id) {
+            try writeJSON(scheduled, to: scheduledFileURL(id: scheduled.id))
         }
 
         return copiedItems
@@ -536,7 +565,7 @@ public struct GalleryStore: Sendable {
 
     private func ensureDirectories() throws {
         let fm = FileManager.default
-        for dir in [rootURL, itemsDirectory, postsDirectory, originalsDirectory, thumbnailsDirectory, publishedDirectory] {
+        for dir in [rootURL, itemsDirectory, postsDirectory, originalsDirectory, thumbnailsDirectory, publishedDirectory, scheduledDirectory] {
             if !fm.fileExists(atPath: dir.path) {
                 try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             }

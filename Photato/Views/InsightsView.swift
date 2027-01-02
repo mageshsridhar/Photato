@@ -13,6 +13,7 @@ struct InsightsView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openURL) private var openURL
 
     @State private var filter: InsightsFilter = .all
     @State private var selectedPost: PublishedInstagramPost?
@@ -516,6 +517,7 @@ private struct PublishedPostDetailView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openURL) private var openURL
 
     @State private var comments: [InstagramComment] = []
     @State private var isLoadingComments = false
@@ -565,10 +567,13 @@ private struct PublishedPostDetailView: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if let permalink = post.permalink, let url = URL(string: permalink) {
-                    Link(destination: url) {
+                    Button {
+                        openURL(url)
+                    } label: {
                         Image(systemName: "arrow.up.right.square")
                     }
                     .accessibilityLabel("Open on Instagram")
+                    .help("Open on Instagram")
                 }
 
                 Button {
